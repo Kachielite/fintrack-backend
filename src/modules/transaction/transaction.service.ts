@@ -101,6 +101,8 @@ export interface ITransactionService {
     month?: number,
   ): Promise<{ month: IMonthSpendSummary; days: IDailySpendDetail[] }>;
   getTransaction(id: number, userId: number): Promise<ITransaction>;
+  /** Hard-deletes one of the user's transactions. */
+  deleteTransaction(id: number, userId: number): Promise<void>;
   correctTransaction(
     id: number,
     userId: number,
@@ -597,6 +599,23 @@ class TransactionService implements ITransactionService {
       if (error instanceof ResourceNotFoundException) throw error;
       logger.error(`Error correcting transaction ${id} - ${error}`);
       throw new InternalServerException('Failed to correct transaction');
+    }
+  }
+
+  async deleteTransaction(id: number, userId: number): Promise<void> {
+    try {
+      logger.info(`[Transaction] Deleting transaction ${id} for user ${userId}`);
+      const transaction = await this.transactionRepository.findById(id, userId);
+      if (!transaction) throw new ResourceNotFoundException('Transaction not found');
+
+      // If this is one leg of a transfer, transfer_links' FK is ON DELETE SET NULL, so
+      // the other leg stays a one-sided transfer: still tagged and still out of totals,
+      // the same state markTransfer leaves a transfer with no partner in.
+      await this.transactionRepository.delete(id, userId);
+    } catch (error) {
+      if (error instanceof ResourceNotFoundException) throw error;
+      logger.error(`Error deleting transaction ${id} - ${error}`);
+      throw new InternalServerException('Failed to delete transaction');
     }
   }
 
