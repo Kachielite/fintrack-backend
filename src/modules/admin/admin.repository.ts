@@ -64,8 +64,16 @@ export interface IAdminRepository {
     usersWithTx30d: number;
   }>;
   getIngestionStats(): Promise<{
+    connectionsTotal: number;
     connectionsActive: number;
     connectionsStale: number;
+    connectionsRevoked: number;
+    connectionsExpired: number;
+    /** Active connections whose Gmail push watch is current (instant sync working). */
+    pushWatching: number;
+    /** Active connections whose user has no enabled tracked sender, so nothing can be fetched. */
+    noTrackedSenders: number;
+    lastEmailAt: Date | null;
     staleList: { connectionId: number; gmailAddress: string; lastSyncedAt: Date | null; status: string }[];
     emailsProcessed30d: number;
     emailsFailed30d: number;
@@ -74,6 +82,8 @@ export interface IAdminRepository {
     emailsUnparsed30d: number;
     emailsUnknownSender30d: number;
   }>;
+  /** Why parsed transactions were flagged for review, last 30 days, most common first. */
+  getReviewReasons30d(): Promise<{ reason: string; count: number }[]>;
   getAiTokenStats(from: Date, to: Date): Promise<{
     promptTokens: number;
     completionTokens: number;
@@ -222,9 +232,22 @@ export class AdminRepositoryImpl implements IAdminRepository {
         COUNT(*) FILTER (
           WHERE status = 'active'
             AND (last_synced_at IS NULL OR last_synced_at < ${ago24h})
-        )::int                                                                   AS stale
+        )::int                                                                   AS stale,
+        COUNT(*) FILTER (WHERE status = 'revoked')::int                          AS revoked,
+        COUNT(*) FILTER (WHERE status = 'expired')::int                          AS expired,
+        COUNT(*) FILTER (
+          WHERE status = 'active' AND gmail_watch_expires_at > now()
+        )::int                                                                   AS push_watching,
+        COUNT(*) FILTER (
+          WHERE status = 'active' AND NOT EXISTS (
+            SELECT 1 FROM user_tracked_senders s
+            WHERE s.user_id = email_connections.user_id AND s.enabled
+          )
+        )::int                                                                   AS no_senders
       FROM email_connections
     `);
+
+    const lastRow = await this.exec1(sql`SELECT MAX(processed_at) AS last FROM processed_emails`);
 
     const pipeRow = await this.exec1(sql`
       SELECT
@@ -238,8 +261,14 @@ export class AdminRepositoryImpl implements IAdminRepository {
     `);
 
     return {
+      connectionsTotal: Number(connRow.total),
       connectionsActive: Number(connRow.active),
       connectionsStale: Number(connRow.stale),
+      connectionsRevoked: Number(connRow.revoked),
+      connectionsExpired: Number(connRow.expired),
+      pushWatching: Number(connRow.push_watching),
+      noTrackedSenders: Number(connRow.no_senders),
+      lastEmailAt: lastRow.last ? new Date(lastRow.last) : null,
       staleList: staleRows.map((r: any) => ({
         connectionId: r.id,
         gmailAddress: r.gmail_address,
@@ -253,6 +282,17 @@ export class AdminRepositoryImpl implements IAdminRepository {
       emailsUnparsed30d: Number(pipeRow.unparsed),
       emailsUnknownSender30d: Number(pipeRow.unknown_sender),
     };
+  }
+
+  async getReviewReasons30d() {
+    const rows = await this.execMany(sql`
+      SELECT reason, COUNT(*)::int AS count
+      FROM transactions, unnest(review_reasons) AS reason
+      WHERE created_at >= ${this.thirtyDaysAgo()}
+      GROUP BY reason
+      ORDER BY count DESC, reason
+    `);
+    return rows.map((r: any) => ({ reason: String(r.reason), count: Number(r.count) }));
   }
 
   async getAiTokenStats(from: Date, to: Date) {
