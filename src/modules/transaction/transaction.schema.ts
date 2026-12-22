@@ -29,6 +29,8 @@ export const TransactionSchema = pgTable('transactions', {
   originalCategory: text('original_category'),
   reference: text('reference'),
   balance: real('balance'),
+  // The user's own free-text note on the payment (e.g. "split with Ada").
+  note: text('note'),
   excludeFromTotals: boolean('exclude_from_totals').default(false).notNull(),
   // Why the email parser wants the user to confirm this transaction (status 'review'),
   // e.g. ['merchant_missing']. Null for transactions that did not need review.

@@ -370,6 +370,11 @@ components:
           type: integer
           nullable: true
           example: 3
+        note:
+          type: string
+          nullable: true
+          description: The user's own note on the payment
+          example: Split with Ada
         excludeFromTotals:
           type: boolean
           description: True when this transaction is a matched or independently-flagged transfer/conversion leg, so it's excluded from spend/income totals.
@@ -466,6 +471,9 @@ components:
           type: string
         balance:
           type: number
+        note:
+          type: string
+          maxLength: 500
 
     ImportQueued:
       type: object

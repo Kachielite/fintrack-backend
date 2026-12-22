@@ -21,6 +21,7 @@ export interface ITransaction {
   originalCategory: string | null;
   reference: string | null;
   balance: number | null;
+  note?: string | null;
   excludeFromTotals: boolean;
   reviewReasons: string[] | null;
   createdAt: Date;
@@ -50,6 +51,7 @@ export interface ICreateTransaction {
   status: TransactionStatusEnum;
   reference?: string;
   balance?: number;
+  note?: string;
   reviewReasons?: string[];
 }
 

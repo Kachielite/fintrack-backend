@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { TransactionTypeEnum, TransactionStatusEnum } from './transaction.enum';
 
+export const NOTE_MAX_LENGTH = 500;
+
 export const CorrectTransactionSchema = z.object({
   merchant: z.string().min(1).optional(),
   category: z.string().min(1).optional(),
@@ -11,6 +13,8 @@ export const CorrectTransactionSchema = z.object({
     .number()
     .refine((n) => n !== 0, { message: 'amount must not be zero' })
     .optional(),
+  // Free-text note. An empty string or null clears it.
+  note: z.string().trim().max(NOTE_MAX_LENGTH).nullable().optional(),
 });
 export type CorrectTransactionDTO = z.infer<typeof CorrectTransactionSchema>;
 
@@ -92,6 +96,7 @@ export const CreateManualTransactionSchema = z.object({
   account_id: z.number().int().positive().optional(),
   reference: z.string().optional(),
   balance: z.number().optional(),
+  note: z.string().trim().max(NOTE_MAX_LENGTH).optional(),
 });
 export type CreateManualTransactionDTO = z.infer<typeof CreateManualTransactionSchema>;
 
