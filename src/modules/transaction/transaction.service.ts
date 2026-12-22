@@ -1296,7 +1296,7 @@ class TransactionService implements ITransactionService {
       await this.notificationService.create({
         userId,
         type: 'import_complete',
-        title: hasImported ? 'Import complete' : 'Import complete — nothing new',
+        title: hasImported ? 'Import complete' : 'Import complete, nothing new',
         body: hasImported
           ? `${result.imported} transaction${result.imported === 1 ? '' : 's'} imported` +
             (result.skippedDuplicates > 0 ? `, ${result.skippedDuplicates} duplicate${result.skippedDuplicates === 1 ? '' : 's'} skipped` : '')

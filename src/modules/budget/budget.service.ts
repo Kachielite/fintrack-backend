@@ -546,7 +546,7 @@ Return a JSON object: { "suggestions": [{ "category": string, "suggested_limit":
             this.notificationService.create({
               userId,
               type: 'budget_exceeded',
-              title: `Budget exceeded — ${formatCategoryLabel(budget.category)}`,
+              title: `${formatCategoryLabel(budget.category)} budget exceeded`,
               body: `You've gone over your ${formatCategoryLabel(budget.category)} budget for this ${budget.periodType}. Time to review your spending.`,
               data: { budgetId: budget.id, category: budget.category, percentage: Math.round(percentage) },
             }).catch(() => {});
@@ -558,7 +558,7 @@ Return a JSON object: { "suggestions": [{ "category": string, "suggested_limit":
             this.notificationService.create({
               userId,
               type: 'budget_warning',
-              title: `Heads up — ${formatCategoryLabel(budget.category)} budget at ${Math.round(percentage)}%`,
+              title: `Heads up: ${formatCategoryLabel(budget.category)} budget at ${Math.round(percentage)}%`,
               body: `You've used ${Math.round(percentage)}% of your ${formatCategoryLabel(budget.category)} budget this ${budget.periodType}. You're getting close.`,
               data: { budgetId: budget.id, category: budget.category, percentage: Math.round(percentage) },
             }).catch(() => {});
