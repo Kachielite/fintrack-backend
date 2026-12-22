@@ -1,5 +1,5 @@
 import { inject, injectable } from 'tsyringe';
-import { and, count, eq, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import Database from '@/common/lib/database';
 import { ProcessedEmailSchema } from './ingestion.schema';
 import { EmailConnectionSchema } from '@/modules/email-connection/email-connection.schema';
@@ -33,6 +33,12 @@ export interface IIngestionRepository {
   findRetryableEmails(limit: number): Promise<{ connectionId: number; gmailMessageId: string }[]>;
   getConnectionStats(connectionId: number): Promise<IConnectionStats>;
   deleteConnectionData(connectionId: number): Promise<void>;
+  /**
+   * Gives every email skipped as 'unknown_sender' for this user one more pass
+   * through the retry sweep (marks it 'failed' one attempt short of the cap).
+   * Returns how many rows were requeued.
+   */
+  requeueUnknownSenderForUser(userId: number): Promise<number>;
 }
 
 @injectable()
@@ -213,6 +219,26 @@ class IngestionRepositoryImpl implements IIngestionRepository {
     await this.db.client
       .delete(ProcessedEmailSchema)
       .where(eq(ProcessedEmailSchema.emailConnectionId, connectionId));
+  }
+
+  async requeueUnknownSenderForUser(userId: number): Promise<number> {
+    const rows = await this.db.client
+      .update(ProcessedEmailSchema)
+      .set({ outcome: 'failed', retryCount: MAX_PROCESSING_RETRIES - 1, processedAt: new Date() })
+      .where(
+        and(
+          eq(ProcessedEmailSchema.outcome, 'unknown_sender'),
+          inArray(
+            ProcessedEmailSchema.emailConnectionId,
+            this.db.client
+              .select({ id: EmailConnectionSchema.id })
+              .from(EmailConnectionSchema)
+              .where(eq(EmailConnectionSchema.userId, userId)),
+          ),
+        ),
+      )
+      .returning({ id: ProcessedEmailSchema.id });
+    return rows.length;
   }
 }
 

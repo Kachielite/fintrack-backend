@@ -169,6 +169,13 @@
       "when": 1797926400000,
       "tag": "0023_transaction_review_reasons",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797930000000,
+      "tag": "0024_user_tracked_senders",
+      "breakpoints": true
     }
   ]
 }

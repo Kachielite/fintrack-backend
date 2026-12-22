@@ -26,7 +26,8 @@ import { IBank } from '@/modules/bank/bank.interface';
 import { CONSTANTS } from '@/common/configuration/constants';
 import { getIngestionQueue } from './ingestion.queue';
 import { GmailAuthRevokedError } from '@/modules/email-connection/email-connection.service';
-import { BankIdentificationSource } from '@/modules/bank/bank-matching';
+import { ITrackedSenderRepository } from '@/modules/tracked-sender/tracked-sender.repository';
+import { matchTrackedSender } from '@/modules/tracked-sender/tracked-sender.matching';
 import * as iconv from 'iconv-lite';
 import { convert } from 'html-to-text';
 
@@ -199,6 +200,7 @@ class IngestionService implements IIngestionService {
     @inject(BudgetService) private budgetService: IBudgetService,
     @inject(AccountService) private accountService: IAccountService,
     @inject(TransferDetectionService) private transferDetectionService: ITransferDetectionService,
+    @inject('ITrackedSenderRepository') private trackedSenderRepository: ITrackedSenderRepository,
   ) {}
 
   async pollAllConnections(): Promise<void> {
@@ -674,18 +676,33 @@ class IngestionService implements IIngestionService {
         return null;
       }
 
-      const bankMatch = await this.bankRepository.findBySenderEmail(senderEmail);
-      let bank: IBank | null = bankMatch?.bank ?? null;
-      let bankMatchSource: BankIdentificationSource | undefined = bankMatch?.source;
+      // The user's own tracked senders decide first. A tracked sender with no
+      // bank attached (a bank Vela doesn't list) is still trusted: the user
+      // chose it, so its transactions are saved without a bank.
+      const tracked = matchTrackedSender(
+        await this.trackedSenderRepository.findEnabledByUser(userId),
+        senderEmail,
+      );
+      let bank: IBank | null = null;
+      let bankMatchSource: string | undefined;
+      if (tracked?.bankId) {
+        bank = await this.bankRepository.findById(tracked.bankId);
+        bankMatchSource = 'tracked_sender';
+      }
+      if (!bank) {
+        const bankMatch = await this.bankRepository.findBySenderEmail(senderEmail);
+        bank = bankMatch?.bank ?? null;
+        bankMatchSource = bankMatch?.source;
+      }
       if (!bank) {
         bank = await this.findBankByDomainHint(senderEmail);
         if (bank) bankMatchSource = 'domain_name_hint';
       }
-      if (!bank) {
-        // No AI bank identification any more: an unknown sender is recorded and
-        // skipped. Receipts and fee notices from non-banks (Uber, GitHub, ...)
-        // can look transactional, so they must not become transactions silently.
-        // Users add unlisted banks through tracked senders (plan BE-C2).
+      if (!bank && !tracked) {
+        // No AI bank identification: an unknown sender is recorded and skipped.
+        // Receipts and fee notices from non-banks (Uber, GitHub, ...) can look
+        // transactional, so they must not become transactions silently. When the
+        // user starts tracking a sender, these rows are requeued for another pass.
         logger.info(`[Ingestion] Transaction from untracked sender skipped, messageId=${messageId}`);
         await this.ingestionRepository.markProcessed({
           emailConnectionId: connectionId,
@@ -694,7 +711,10 @@ class IngestionService implements IIngestionService {
         });
         return null;
       }
-      logger.info(`[Bank] ${bankMatchSource}: matched "${bank.name}", messageId=${messageId}`);
+      logger.info(
+        `[Bank] ${bank ? `${bankMatchSource}: matched "${bank.name}"` : 'tracked sender with no bank'}, messageId=${messageId}`,
+      );
+      const bankId = bank?.id;
 
       const transactionType =
         parsed.type === 'credit' ? TransactionTypeEnum.CREDIT : TransactionTypeEnum.DEBIT;
@@ -728,7 +748,7 @@ class IngestionService implements IIngestionService {
 
       const isDuplicate = await this.transactionRepository.existsSimilarTransaction({
         userId,
-        bankId: bank.id,
+        bankId,
         currency,
         amountAbs: parsed.amount,
         transactionType,
@@ -751,7 +771,7 @@ class IngestionService implements IIngestionService {
 
       const account = await this.accountService.resolveOrCreate(
         userId,
-        bank.id,
+        bankId ?? null,
         currency,
         parsed.account_mask,
       );
@@ -760,7 +780,7 @@ class IngestionService implements IIngestionService {
       const transaction = await this.transactionRepository.create({
         userId,
         emailConnectionId: connectionId,
-        bankId: bank.id,
+        bankId,
         accountId: account.id,
         gmailMessageId: messageId,
         merchant,
