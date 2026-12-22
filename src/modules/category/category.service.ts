@@ -71,7 +71,7 @@ class CategoryService implements ICategoryService {
       const inUse = await this.transactionRepository.countByCategory(userId, category.slug);
       if (inUse > 0) {
         throw new BadRequestException(
-          `This category is used by ${inUse} transaction${inUse === 1 ? '' : 's'} — recategorize them first`,
+          `This category is used by ${inUse} transaction${inUse === 1 ? '' : 's'}. Move them to another category first.`,
         );
       }
 
