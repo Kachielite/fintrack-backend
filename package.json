@@ -38,7 +38,8 @@
     "test:ingestion-parser": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/ingestion-parser.test.ts",
     "test:tracked-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/tracked-senders.test.ts",
     "test:ingestion-poll-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/ingestion-poll-senders.test.ts",
-    "test:gmail-readonly": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-readonly.test.ts"
+    "test:gmail-readonly": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-readonly.test.ts",
+    "test:auth-prefixes": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/auth-prefixes.test.ts"
   },
   "keywords": [],
   "author": "",
