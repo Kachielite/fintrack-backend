@@ -23,6 +23,7 @@ export interface ITransaction {
   reference: string | null;
   balance: number | null;
   excludeFromTotals: boolean;
+  reviewReasons: string[] | null;
   createdAt: Date;
   updatedAt: Date;
   // Joined bank fields — present on getTransaction detail, absent on list queries
@@ -51,6 +52,7 @@ export interface ICreateTransaction {
   status: TransactionStatusEnum;
   reference?: string;
   balance?: number;
+  reviewReasons?: string[];
 }
 
 export interface ITransactionFilter {

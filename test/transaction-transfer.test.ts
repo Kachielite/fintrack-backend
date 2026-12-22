@@ -33,6 +33,7 @@ function makeTransaction(overrides: Partial<ITransaction> & { userId: number }):
     reference: null,
     balance: null,
     excludeFromTotals: false,
+    reviewReasons: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,

@@ -11,7 +11,9 @@ export interface IProcessedEmail {
 export interface ICreateProcessedEmail {
   emailConnectionId: number;
   gmailMessageId: string;
-  outcome: 'parsed' | 'non_transaction' | 'failed';
+  // unparsed: looked like a transaction but no amount could be read (not retried).
+  // unknown_sender: a transaction from a sender that isn't a known bank (skipped).
+  outcome: 'parsed' | 'non_transaction' | 'failed' | 'unparsed' | 'unknown_sender';
   transactionId?: number;
 }
 
