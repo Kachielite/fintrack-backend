@@ -3,6 +3,7 @@ import express, { Request } from 'express';
 import {
   BaseController,
   Controller,
+  Delete,
   Get,
   Patch,
   Post,
@@ -519,6 +520,50 @@ class TransactionController extends BaseController {
     const userId = (req as unknown as IAuthenticatedRequest).user?.id as number;
     const id = parseInt(req.params.id as string, 10);
     return await this.service.correctTransaction(id, userId, req.body as CorrectTransactionDTO);
+  }
+
+  /**
+   * @swagger
+   * /transactions/{id}:
+   *   delete:
+   *     tags: [Transactions]
+   *     summary: Delete a transaction
+   *     description: >-
+   *       Permanently removes the transaction. If it was one leg of a transfer pair,
+   *       the other leg stays marked as a transfer and out of totals.
+   *     security:
+   *       - bearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *           example: 42
+   *     responses:
+   *       '200':
+   *         description: Transaction deleted
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 message:
+   *                   type: string
+   *                   example: Transaction deleted
+   *       '404':
+   *         $ref: '#/components/responses/NotFound'
+   *       '401':
+   *         $ref: '#/components/responses/Unauthorized'
+   *       '500':
+   *         $ref: '#/components/responses/InternalServerError'
+   */
+  @Delete('/:id')
+  async deleteTransaction(req: Request) {
+    const userId = (req as unknown as IAuthenticatedRequest).user?.id as number;
+    const id = parseInt(req.params.id as string, 10);
+    await this.service.deleteTransaction(id, userId);
+    return { message: 'Transaction deleted' };
   }
 
   @Get('/:id/similar')
