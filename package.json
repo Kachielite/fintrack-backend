@@ -36,7 +36,8 @@
     "test:gmail-oauth-security": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-oauth-security.test.ts",
     "test:email-parser": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/email-parser.test.ts",
     "test:ingestion-parser": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/ingestion-parser.test.ts",
-    "test:tracked-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/tracked-senders.test.ts"
+    "test:tracked-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/tracked-senders.test.ts",
+    "test:ingestion-poll-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/ingestion-poll-senders.test.ts"
   },
   "keywords": [],
   "author": "",

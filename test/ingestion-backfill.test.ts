@@ -155,12 +155,23 @@ describe('sweepRetryableMessages', () => {
     assert.equal(markProcessedCalls.length, 1, 'only the failing message gets marked failed');
   });
 
-  test('skips a connection with no Gmail label configured', async () => {
+  test('retries a connection that has no Gmail label (fetching is by sender now)', async () => {
     const { service, fetchCalls } = makeService([{ connectionId: 1, gmailMessageId: 'msg-a' }]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (service as any).connectionRepository = {
       findByIdOnly: async (id: number) => ({ id, gmailLabelId: null, userId: 1 }),
     };
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (service as any).sweepRetryableMessages();
+
+    assert.equal(fetchCalls.length, 1);
+  });
+
+  test('skips a connection that no longer exists', async () => {
+    const { service, fetchCalls } = makeService([{ connectionId: 1, gmailMessageId: 'msg-a' }]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (service as any).connectionRepository = { findByIdOnly: async () => null };
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (service as any).sweepRetryableMessages();

@@ -4,6 +4,8 @@ import { HttpError } from '@/common/exception/http-error';
 import logger from '@/common/lib/logger';
 import { IBankRepository } from '@/modules/bank/bank.repository';
 import { IIngestionRepository } from '@/modules/ingestion/ingestion.repository';
+import { IEmailConnectionRepository } from '@/modules/email-connection/email-connection.repository';
+import { ConnectionStatusEnum } from '@/modules/email-connection/email-connection.enum';
 import { ITrackedSenderRepository } from './tracked-sender.repository';
 import { ITrackedSenderWithBank } from './tracked-sender.interface';
 import { normalizeSender } from './tracked-sender.matching';
@@ -34,6 +36,7 @@ class TrackedSenderService implements ITrackedSenderService {
     @inject('ITrackedSenderRepository') private repository: ITrackedSenderRepository,
     @inject('IBankRepository') private bankRepository: IBankRepository,
     @inject('IIngestionRepository') private ingestionRepository: IIngestionRepository,
+    @inject('IEmailConnectionRepository') private connectionRepository: IEmailConnectionRepository,
   ) {}
 
   async listSenders(userId: number): Promise<TrackedSenderResponseDTO[]> {
@@ -164,6 +167,34 @@ class TrackedSenderService implements ITrackedSenderService {
   private async requeueSkippedEmails(userId: number): Promise<void> {
     const count = await this.ingestionRepository.requeueUnknownSenderForUser(userId);
     if (count > 0) logger.info(`[TrackedSender] Requeued ${count} skipped email(s) for user ${userId}`);
+    await this.syncHistory(userId);
+  }
+
+  /**
+   * Fetching is by tracked sender, so a newly tracked bank's past alerts are
+   * only read by a fresh history sync. Delayed and de-duplicated per connection
+   * so several quick changes trigger one sync. Never throws: the sender is saved
+   * either way, and the next scheduled poll picks up new mail.
+   */
+  protected async syncHistory(userId: number): Promise<void> {
+    try {
+      const connections = (await this.connectionRepository.findAllByUser(userId)).filter(
+        (c) => c.status === ConnectionStatusEnum.ACTIVE,
+      );
+      if (connections.length === 0) return;
+      // Resolved lazily: ingestion depends on half the app, and this keeps the
+      // tracked-sender module importable on its own (and in tests).
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { container } = require('tsyringe');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const IngestionService = require('@/modules/ingestion/ingestion.service').default;
+      const ingestion = container.resolve(IngestionService);
+      for (const c of connections) {
+        await ingestion.enqueuePoll(c.id, 'manual', { delayMs: 5000, dedupeId: `senders-changed-${c.id}` });
+      }
+    } catch (err) {
+      logger.error(`[TrackedSender] Failed to start history sync for user ${userId} - ${err}`);
+    }
   }
 
   private mapToDTO(s: ITrackedSenderWithBank): TrackedSenderResponseDTO {
