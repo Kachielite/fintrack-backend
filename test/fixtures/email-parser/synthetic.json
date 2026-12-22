@@ -1,0 +1,365 @@
+[
+  {
+    "email": {
+      "id": "ae-debit.json",
+      "from": "alerts@gulfcoastbank.example.ae",
+      "subject": "Debit card transaction",
+      "receivedAt": "2026-12-19T11:00:00.000Z",
+      "text": "AED 1,050.00 has been debited from your account XXX0042 at CARREFOUR DUBAI MALL on 19-Dec-2026. Available balance AED 8,214.33."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 1050,
+      "currency": "AED",
+      "type": "debit",
+      "merchant": "Carrefour Dubai Mall",
+      "date": "2026-12-19",
+      "balance": 8214.33,
+      "account_mask": "0042",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "br-pix-credit.json",
+      "from": "avisos@bancoipe.example.com.br",
+      "subject": "Você recebeu um Pix",
+      "receivedAt": "2026-12-19T19:20:00.000Z",
+      "text": "Olá! Você recebeu um Pix de R$ 350,00 de MARIA SOUZA em 19/12/2026 às 16:18. Saldo disponível: R$ 1.982,40."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 350,
+      "currency": "BRL",
+      "type": "credit",
+      "merchant": "Maria Souza",
+      "date": "2026-12-19",
+      "balance": 1982.4,
+      "account_mask": null,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "ca-withdrawal.json",
+      "from": "alerts@northshorebank.example.ca",
+      "subject": "ATM withdrawal",
+      "receivedAt": "2026-12-17T15:00:00.000Z",
+      "text": "A withdrawal of $85.00 was made from your chequing account ending 4402 on December 17, 2026 at an ATM. Available balance: $1,120.75."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 85,
+      "currency": "CAD",
+      "type": "debit",
+      "date": "2026-12-17",
+      "balance": 1120.75,
+      "account_mask": "4402",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "de-lastschrift.json",
+      "from": "service@rheinbank.example.de",
+      "subject": "Kontobewegung: Lastschrift",
+      "receivedAt": "2026-12-18T07:00:00.000Z",
+      "html": "<p>Guten Tag,</p><p>auf Ihrem Konto wurde folgende Buchung ausgeführt:</p>\n<table><tr><th>Buchungsdatum</th><td>18.12.2026</td></tr>\n<tr><th>Buchungsart</th><td>Lastschrift</td></tr>\n<tr><th>Empfänger</th><td>STADTWERKE KOELN GMBH</td></tr>\n<tr><th>Verwendungszweck</th><td>Abschlag Strom Dezember</td></tr>\n<tr><th>Betrag</th><td>-1.234,56 EUR</td></tr>\n<tr><th>Kontostand</th><td>5.678,90 EUR</td></tr></table>"
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 1234.56,
+      "currency": "EUR",
+      "type": "debit",
+      "merchant": "Stadtwerke Koeln GmbH",
+      "date": "2026-12-18",
+      "balance": 5678.9,
+      "account_mask": null,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "es-cargo-tarjeta.json",
+      "from": "avisos@bancosol.example.es",
+      "subject": "Cargo en tu tarjeta",
+      "receivedAt": "2026-12-18T17:10:00.000Z",
+      "html": "<p>Hola,</p><p>Se ha realizado un cargo en tu tarjeta ****5512.</p><table><tr><td>Comercio</td><td>MERCADONA VALENCIA</td></tr><tr><td>Importe</td><td>45,90 EUR</td></tr><tr><td>Fecha</td><td>18/12/2026 18:07</td></tr></table>"
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 45.9,
+      "currency": "EUR",
+      "type": "debit",
+      "merchant": "Mercadona Valencia",
+      "date": "2026-12-18",
+      "balance": null,
+      "account_mask": "5512",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "fr-paiement-carte.json",
+      "from": "alertes@banquedulac.example.fr",
+      "subject": "Paiement par carte",
+      "receivedAt": "2026-12-19T11:30:00.000Z",
+      "text": "Bonjour, un paiement par carte de 23,50 € chez BOULANGERIE DU PORT a été effectué le 19/12/2026 avec votre carte se terminant par 0921."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 23.5,
+      "currency": "EUR",
+      "type": "debit",
+      "merchant": "Boulangerie Du Port",
+      "date": "2026-12-19",
+      "balance": null,
+      "account_mask": "0921",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "gh-text-table.txt",
+      "from": "",
+      "subject": "",
+      "receivedAt": "2026-12-20T03:00:30.293Z",
+      "text": "Dear Customer,\nA transaction has occurred on your account.\nAccount No\t******2290\nAmount\tGHS 760.00\nTransaction Type\tCredit\nNarration\tTRF FROM KWAME MENSAH/SALARY\nTransaction Date\t2026-12-18\nBalance\tGHS 4,015.25\n"
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 760,
+      "currency": "GHS",
+      "type": "credit",
+      "merchant": "Kwame Mensah",
+      "date": "2026-12-18",
+      "balance": 4015.25,
+      "account_mask": "2290",
+      "verified": true,
+      "notes": "Body-only .txt sample; no sender/subject."
+    }
+  },
+  {
+    "email": {
+      "id": "in-upi-debit.json",
+      "from": "alerts@lotusbank.example.in",
+      "subject": "Alert: Rs.1,23,456.00 debited from your A/c",
+      "receivedAt": "2026-12-17T05:30:00.000Z",
+      "text": "Dear Customer, Rs.1,23,456.00 has been debited from A/c XX7781 on 17-12-26 to VPA brightfurniture@okicici (UPI Ref No 635210987744). Avl Bal Rs 2,04,331.50. Not you? Call 1800-000-000."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 123456,
+      "currency": "INR",
+      "type": "debit",
+      "merchant": "brightfurniture@okicici",
+      "date": "2026-12-17",
+      "balance": 204331.5,
+      "account_mask": "7781",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "jp-card-usage.json",
+      "from": "info@sakuracard.example.jp",
+      "subject": "カードご利用のお知らせ",
+      "receivedAt": "2026-12-19T12:00:00.000Z",
+      "text": "いつもご利用いただきありがとうございます。\nカードのご利用がありました。\n\nご利用日時：2026年12月19日 20:41\nご利用先：LAWSON SHIBUYA\nご利用金額：3,280円"
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 3280,
+      "currency": "JPY",
+      "type": "debit",
+      "merchant": "Lawson Shibuya",
+      "date": "2026-12-19",
+      "balance": null,
+      "account_mask": null,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "ke-paybill.json",
+      "from": "alerts@savannabank.example.co.ke",
+      "subject": "Transaction confirmation",
+      "receivedAt": "2026-12-18T10:20:00.000Z",
+      "text": "QX81KD20 Confirmed. Ksh2,500.00 paid to JAVA HOUSE ABC PLACE on 18/12/26 at 1:15 PM. New balance is Ksh12,340.50. Transaction cost, Ksh0.00."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 2500,
+      "currency": "KES",
+      "type": "debit",
+      "merchant": "Java House Abc Place",
+      "date": "2026-12-18",
+      "balance": 12340.5,
+      "account_mask": null,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "kw-three-decimals.json",
+      "from": "alerts@dunebank.example.com.kw",
+      "subject": "Purchase alert",
+      "receivedAt": "2026-12-18T17:00:00.000Z",
+      "text": "Purchase of KWD 12.500 at THE SULTAN CENTER on 18/12/2026 using card ending 7710."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 12.5,
+      "currency": "KWD",
+      "type": "debit",
+      "merchant": "The Sultan Center",
+      "date": "2026-12-18",
+      "balance": null,
+      "account_mask": "7710",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "ng-table-debit.json",
+      "from": "alerts@harborbank.example.ng",
+      "subject": "Debit Alert [NGN 4,500.00]",
+      "receivedAt": "2026-12-19T13:05:00.000Z",
+      "html": "<html><body><table><tr><td>Dear Customer,</td></tr>\n<tr><td><table>\n<tr><td>Account Number:</td><td>01****7781</td></tr>\n<tr><td>Transaction Location:</td><td>LEKKI</td></tr>\n<tr><td>Description:</td><td>POS PURCHASE SHOPRITE LEKKI NG</td></tr>\n<tr><td>Amount:</td><td>NGN 4,500.00</td></tr>\n<tr><td>Value Date:</td><td>19-Dec-2026</td></tr>\n<tr><td>Remarks:</td><td>Debit</td></tr>\n<tr><td>Time of Transaction:</td><td>14:02</td></tr>\n<tr><td>Current Balance:</td><td>NGN 120,340.12</td></tr>\n<tr><td>Available Balance:</td><td>NGN 118,340.12</td></tr>\n</table></td></tr></table></body></html>"
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 4500,
+      "currency": "NGN",
+      "type": "debit",
+      "merchant": "Shoprite",
+      "date": "2026-12-19",
+      "balance": 120340.12,
+      "account_mask": "7781",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "non-otp.json",
+      "from": "security@harborbank.example.ng",
+      "subject": "Your One-Time Password",
+      "receivedAt": "2026-12-19T09:00:00.000Z",
+      "text": "Your OTP for the transfer of NGN 20,000.00 is 482911. It expires in 5 minutes. Do not share it with anyone."
+    },
+    "expected": {
+      "is_transaction": false,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "non-promo.json",
+      "from": "offers@cedarbank.example.com",
+      "subject": "Special offer: earn $200 with our new credit card",
+      "receivedAt": "2026-12-15T15:00:00.000Z",
+      "text": "Apply today and earn a $200 bonus after you spend $1,000 in the first 3 months."
+    },
+    "expected": {
+      "is_transaction": false,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "uk-credit.eml",
+      "from": "notifications@thistlebank.example.co.uk",
+      "subject": "Money in: £1,250.00 from ACME TRADING LTD",
+      "receivedAt": "2026-12-19T09:12:00.000Z",
+      "html": "<html><body><p>Hi Alex,</p>\n<p>You've received <strong>&pound;1,250.00</strong> from ACME TRADING LTD into your account ending 3310.</p>\n<p>Reference: INV-20431<br>Date: 19/12/2026</p>\n<p>Your balance is now &pound;3,402.88.</p></body></html>"
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 1250,
+      "currency": "GBP",
+      "type": "credit",
+      "merchant": "Acme Trading Ltd",
+      "date": "2026-12-19",
+      "balance": 3402.88,
+      "account_mask": "3310",
+      "verified": true,
+      "notes": "Synthetic .eml with quoted-printable body and encoded subject."
+    }
+  },
+  {
+    "email": {
+      "id": "us-balance-first.json",
+      "from": "alerts@pinebank.example.com",
+      "subject": "Account activity",
+      "receivedAt": "2026-12-16T14:00:00.000Z",
+      "text": "Your available balance is $1,000.00 after a debit of $15.49 at NETFLIX.COM on 12/16/2026."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 15.49,
+      "currency": "USD",
+      "type": "debit",
+      "merchant": "Netflix.com",
+      "date": "2026-12-16",
+      "balance": 1000,
+      "account_mask": null,
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "us-card-sentence.json",
+      "from": "no-reply@alerts.cedarbank.example.com",
+      "subject": "You made a $42.17 transaction",
+      "receivedAt": "2026-12-19T03:40:00.000Z",
+      "text": "Cedar Bank\n\nYou made a $42.17 transaction with BLUE BOTTLE COFFEE on your credit card ending in 4821.\n\nDate: Dec 18, 2026 at 7:38 PM ET\nMerchant: BLUE BOTTLE COFFEE\nAmount: $42.17\n\nIf you don't recognize this transaction, call us at the number on the back of your card."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 42.17,
+      "currency": "USD",
+      "type": "debit",
+      "merchant": "Blue Bottle Coffee",
+      "date": "2026-12-18",
+      "balance": null,
+      "account_mask": "4821",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  },
+  {
+    "email": {
+      "id": "za-card-purchase.json",
+      "from": "notify@springbokbank.example.co.za",
+      "subject": "Card purchase",
+      "receivedAt": "2026-12-19T09:00:00.000Z",
+      "text": "Springbok Bank: R1 249,99 paid from cheque a/c ..8812 @ WOOLWORTHS SANDTON. 19/12/26 10:58. Avail R 6 530,10."
+    },
+    "expected": {
+      "is_transaction": true,
+      "amount": 1249.99,
+      "currency": "ZAR",
+      "type": "debit",
+      "merchant": "Woolworths Sandton",
+      "date": "2026-12-19",
+      "balance": 6530.1,
+      "account_mask": "8812",
+      "verified": true,
+      "notes": "Synthetic sample (fictional bank). Ground truth written by hand."
+    }
+  }
+]
