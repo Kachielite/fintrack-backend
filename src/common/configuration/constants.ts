@@ -81,6 +81,13 @@ export const CONSTANTS = {
 
   REDIS_URL: process.env.REDIS_URL || '',
 
+  // Gmail push (instant sync). Unset GMAIL_PUBSUB_TOPIC turns push off and the
+  // poll cron does all the work. Topic: projects/<project>/topics/<topic>.
+  GMAIL_PUBSUB_TOPIC: process.env.GMAIL_PUBSUB_TOPIC || '',
+  // The push subscription's OIDC token must carry this audience and be signed
+  // for this service account, or the webhook rejects it.
+  GMAIL_PUSH_AUDIENCE: process.env.GMAIL_PUSH_AUDIENCE || '',
+  GMAIL_PUSH_SERVICE_ACCOUNT: process.env.GMAIL_PUSH_SERVICE_ACCOUNT || '',
   GMAIL_POLL_INTERVAL_MINUTES: parseInt(process.env.GMAIL_POLL_INTERVAL_MINUTES || '15', 10),
 
   // Templates reach 'production' by passing a real audit (blueprint-match

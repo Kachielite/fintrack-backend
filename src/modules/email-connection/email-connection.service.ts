@@ -25,6 +25,7 @@ import { ConnectionStatusEnum } from './email-connection.enum';
 import { IGeneralResponse } from '@/common/types/interface';
 import { createOAuthState } from './oauth-state';
 import { revokeGoogleGrant } from './google-revoke';
+import { isGmailPushEnabled } from './gmail-push';
 import { HttpError } from '@/common/exception/http-error';
 import NotificationService, { INotificationService } from '@/modules/notification/notification.service';
 import { ITrackedSenderRepository } from '@/modules/tracked-sender/tracked-sender.repository';
@@ -54,6 +55,9 @@ export interface IEmailConnectionService {
   getOAuth2Client(connection: IEmailConnection): Promise<any>;
   trackSenderAndResync(userId: number, senderEmail: string, bankId?: number | null): Promise<void>;
   migrateLegacyConnections(): Promise<number>;
+  startWatch(connection: IEmailConnection): Promise<void>;
+  renewWatches(): Promise<number>;
+  handleGmailPush(emailAddress: string): Promise<number>;
 }
 
 @injectable()
@@ -184,6 +188,9 @@ class EmailConnectionService implements IEmailConnectionService {
         });
       }
 
+      // Instant sync: Gmail pings us when this mailbox changes.
+      void this.startWatch(connection);
+
       return { ...this.mapToDTO(connection), already_connected: alreadyConnected };
     } catch (error) {
       if (error instanceof PlanLimitException || error instanceof HttpError) throw error;
@@ -277,6 +284,7 @@ class EmailConnectionService implements IEmailConnectionService {
       const connection = await this.connectionRepository.findById(id, userId);
       if (!connection) throw new ResourceNotFoundException('Email connection not found');
 
+      await this.stopWatch(connection);
       await revokeGoogleGrant(id, connection.encryptedRefreshToken, connection.encryptedAccessToken);
 
       await this.connectionRepository.delete(id, userId);
@@ -339,6 +347,64 @@ class EmailConnectionService implements IEmailConnectionService {
       }
     }
     return migrated;
+  }
+
+  /**
+   * Asks Gmail to notify our Pub/Sub topic whenever this mailbox changes.
+   * Gmail ends a watch after 7 days, so renewWatches() runs daily. Best effort:
+   * when it fails, the regular poll still syncs, just not instantly.
+   */
+  async startWatch(connection: IEmailConnection): Promise<void> {
+    if (!isGmailPushEnabled()) return;
+    try {
+      const oauth2Client = await this.getOAuth2Client(connection);
+      const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+      const res = await gmail.users.watch({
+        userId: 'me',
+        requestBody: { topicName: CONSTANTS.GMAIL_PUBSUB_TOPIC },
+      });
+      const expiresAt = res.data.expiration ? new Date(Number(res.data.expiration)) : null;
+      await this.connectionRepository.updateWatchExpiry(connection.id, expiresAt);
+      logger.info(`[GmailPush] Watching connection ${connection.id} until ${expiresAt?.toISOString() ?? 'unknown'}`);
+    } catch (err) {
+      logger.warn(`[GmailPush] Could not start watch for connection ${connection.id} - ${err}`);
+    }
+  }
+
+  /** Renews watches that are missing or end within two days. Returns how many were attempted. */
+  async renewWatches(): Promise<number> {
+    if (!isGmailPushEnabled()) return 0;
+    const due = await this.connectionRepository.findWatchesDueBefore(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+    for (const connection of due) await this.startWatch(connection);
+    return due.length;
+  }
+
+  /**
+   * A Gmail push for this address: sync each active connection for it now.
+   * Bursts of changes collapse into one sync per connection. Fetching is still
+   * limited to the user's tracked bank senders.
+   */
+  async handleGmailPush(emailAddress: string): Promise<number> {
+    const connections = await this.connectionRepository.findActiveByGmailAddress(emailAddress);
+    if (connections.length === 0) return 0;
+    const { container } = require('tsyringe');
+    const IngestionService = require('@/modules/ingestion/ingestion.service').default;
+    const ingestionService = container.resolve(IngestionService);
+    for (const c of connections) {
+      await ingestionService.enqueuePoll(c.id, 'push', { delayMs: 2000, dedupeId: `push-${c.id}` });
+    }
+    return connections.length;
+  }
+
+  /** Stops Gmail push for a connection. Best effort; revoking the grant ends it anyway. */
+  private async stopWatch(connection: IEmailConnection): Promise<void> {
+    if (!connection.gmailWatchExpiresAt) return;
+    try {
+      const oauth2Client = await this.getOAuth2Client(connection);
+      await google.gmail({ version: 'v1', auth: oauth2Client }).users.stop({ userId: 'me' });
+    } catch (err) {
+      logger.warn(`[GmailPush] Could not stop watch for connection ${connection.id} - ${err}`);
+    }
   }
 
   /**

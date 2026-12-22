@@ -39,6 +39,7 @@
     "test:tracked-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/tracked-senders.test.ts",
     "test:ingestion-poll-senders": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/ingestion-poll-senders.test.ts",
     "test:gmail-readonly": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-readonly.test.ts",
+    "test:gmail-push": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-push.test.ts",
     "test:auth-prefixes": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/auth-prefixes.test.ts"
   },
   "keywords": [],

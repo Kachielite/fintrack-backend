@@ -27,6 +27,24 @@ export async function registerEmailConnectionDependencies(): Promise<void> {
 
   // One-time move of full-access connections to read-only. Runs shortly after
   // boot, then hourly as a safety net; once none are left it finds nothing.
-  setTimeout(() => void runLegacyMigration(), 60 * 1000).unref();
+  setTimeout(() => {
+    void (async () => {
+      await runLegacyMigration();
+      // Connections made before push was configured get their first watch here.
+      await container.resolve(EmailConnectionService).renewWatches().catch((err) =>
+        logger.error(`[GmailPush] Initial watch setup failed - ${err}`),
+      );
+    })();
+  }, 60 * 1000).unref();
   cron.schedule('20 * * * *', () => void runLegacyMigration());
+
+  // Gmail push watches last at most 7 days: renew any ending within 2 days.
+  cron.schedule('40 3 * * *', async () => {
+    try {
+      const n = await container.resolve(EmailConnectionService).renewWatches();
+      if (n > 0) logger.info(`[GmailPush] Renewed ${n} watch(es)`);
+    } catch (err) {
+      logger.error(`[GmailPush] Watch renewal failed - ${err}`);
+    }
+  });
 }

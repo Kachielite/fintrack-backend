@@ -25,6 +25,7 @@ import { ExpressAdapter } from '@bull-board/express';
 import { getIngestionQueue } from '@/modules/ingestion/ingestion.queue';
 import { HttpError } from '@/common/exception/http-error';
 import { consumeOAuthState } from '@/modules/email-connection/oauth-state';
+import { isGmailPushEnabled, parseGmailPushBody, verifyGmailPushToken } from '@/modules/email-connection/gmail-push';
 
 @injectable()
 class App {
@@ -54,6 +55,7 @@ class App {
 
   private initiateRoutes(): void {
     this.initiateOAuthCallbackRoute();
+    this.initiateGmailPushRoute();
     this.initiateSyncSSERoute();
     this.initiateBullBoard();
     applyMounts(this.app);
@@ -162,6 +164,37 @@ class App {
         // exists but the app never calls it directly.
         const code = err instanceof HttpError && err.code ? err.code : 'callback_failed';
         res.redirect(`${APP_DEEP_LINK}?error=${encodeURIComponent(code)}`);
+      }
+    });
+  }
+
+  /**
+   * Gmail push via Pub/Sub. Public (no user JWT): every request must carry
+   * Pub/Sub's OIDC token for our audience and push service account. The body
+   * names only a Gmail address; the sync it triggers fetches only that user's
+   * tracked bank senders.
+   */
+  private initiateGmailPushRoute(): void {
+    this.app.post('/api/webhooks/gmail', async (req: Request, res: Response) => {
+      if (!isGmailPushEnabled()) {
+        res.status(404).end();
+        return;
+      }
+      if (!(await verifyGmailPushToken(req.headers.authorization))) {
+        res.status(403).end();
+        return;
+      }
+      // Acknowledge first: Pub/Sub retries anything slower or non-2xx, and a
+      // malformed message would only be retried forever.
+      res.status(204).end();
+      const notice = parseGmailPushBody(req.body);
+      if (!notice) return;
+      try {
+        const EmailConnectionServiceClass = require('@/modules/email-connection/email-connection.service').default;
+        const service = container.resolve<{ handleGmailPush(emailAddress: string): Promise<number> }>(EmailConnectionServiceClass);
+        await service.handleGmailPush(notice.emailAddress);
+      } catch (err) {
+        logger.error(`[GmailPush] Failed to handle push - ${err}`);
       }
     });
   }
