@@ -66,6 +66,9 @@ export interface ITransactionFilter {
   dateTo?: Date;
   search?: string;
   excludeFromTotals?: boolean;
+  transactionType?: string;
+  refAmountMin?: number;
+  refAmountMax?: number;
 }
 
 export interface IDailySpendPoint {
