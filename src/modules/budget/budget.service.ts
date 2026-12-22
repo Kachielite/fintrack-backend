@@ -25,6 +25,15 @@ import { IAiUsageRepository } from '@/modules/admin/admin.repository';
 import NotificationService, { INotificationService } from '@/modules/notification/notification.service';
 import { getRetentionMonthsForPlan } from '@/modules/user/user.constants';
 
+/**
+ * Spending as a share of a limit, always a real number. A limit of 0 would give NaN or Infinity,
+ * which JSON sends as null and the app can't read. Any spending against a zero limit counts as over.
+ */
+export function percentOfLimit(spent: number, limit: number): number {
+  if (limit > 0) return (spent / limit) * 100;
+  return spent > 0 ? 100 : 0;
+}
+
 const SUGGESTION_CACHE_TTL = 24 * 60 * 60 * 1000;
 const suggestionCache = new Map<number, { data: any[]; cachedAt: number }>();
 // Throttle: tracks which budget alerts were already sent this period (resets on restart)
@@ -150,7 +159,7 @@ class BudgetService implements IBudgetService {
 
       const spent = txns.reduce((acc, t) => acc + Math.abs(t.refAmount), 0);
       const remaining = Math.max(0, budget.limitAmount - spent);
-      const percentage = (spent / budget.limitAmount) * 100;
+      const percentage = percentOfLimit(spent, budget.limitAmount);
       const status: 'over' | 'warning' | 'healthy' =
         percentage >= 100 ? 'over' : percentage >= 80 ? 'warning' : 'healthy';
       const daysRemaining = Math.ceil(
@@ -171,7 +180,7 @@ class BudgetService implements IBudgetService {
         .map(([merchant, { total, count }]) => ({
           merchant,
           total,
-          percentage_of_budget: (total / budget.limitAmount) * 100,
+          percentage_of_budget: percentOfLimit(total, budget.limitAmount),
           transaction_count: count,
         }));
 
@@ -363,11 +372,17 @@ Return: {"budgets": [{"category": string, "suggested_limit": number, "habit_desc
       const created: BudgetWithProgressDTO[] = [];
       for (const suggestion of aiSuggestions) {
         if (budgetedCategories.has(suggestion.category)) continue;
+        // The model sometimes answers 0 for a small or one-off category. A budget needs a real limit.
+        const limit = Math.round(Number(suggestion.suggested_limit));
+        if (!Number.isFinite(limit) || limit <= 0) {
+          logger.warn(`[Budget] Skipping auto-create for ${suggestion.category}: limit ${suggestion.suggested_limit} is not above 0`);
+          continue;
+        }
         try {
           const budget = await this.budgetRepository.create({
             userId,
             category: suggestion.category as any,
-            limitAmount: suggestion.suggested_limit,
+            limitAmount: limit,
             currency,
             periodType: BudgetPeriodEnum.MONTHLY,
             isSuggestedByAi: true,
@@ -522,7 +537,7 @@ Return a JSON object: { "suggestions": [{ "category": string, "suggested_limit":
           .filter((t) => t.category === budget.category && t.amount < 0)
           .reduce((acc, t) => acc + Math.abs(t.refAmount), 0);
 
-        const percentage = (spent / budget.limitAmount) * 100;
+        const percentage = percentOfLimit(spent, budget.limitAmount);
 
         if (percentage >= 100) {
           const key = `${budget.id}:${periodKey}:exceeded`;
@@ -572,7 +587,7 @@ Return a JSON object: { "suggestions": [{ "category": string, "suggested_limit":
       .reduce((acc, t) => acc + Math.abs(t.refAmount), 0);
 
     const remaining = Math.max(0, budget.limitAmount - spent);
-    const percentage = (spent / budget.limitAmount) * 100;
+    const percentage = percentOfLimit(spent, budget.limitAmount);
     const daysRemaining = Math.ceil(
       (periodEnd.getTime() - now.getTime()) / (1000 * 60 * 60 * 24),
     );
