@@ -9,6 +9,9 @@ export const rateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { statusCode: 429, error: 'Too Many Requests', message: 'Rate limit exceeded' },
+  // Gmail push arrives from a few shared Google addresses for every user, and
+  // each request must carry Google's signed token, so the per-IP cap doesn't fit.
+  skip: (req) => req.method === 'POST' && req.path === '/api/webhooks/gmail',
 });
 
 export function probeBlocker(req: Request, res: Response, next: NextFunction): void {

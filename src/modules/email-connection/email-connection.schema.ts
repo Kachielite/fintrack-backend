@@ -12,6 +12,9 @@ export const EmailConnectionSchema = pgTable('email_connections', {
   encryptedRefreshToken: text('encrypted_refresh_token').notNull(),
   tokenExpiresAt: timestamp('token_expires_at').notNull(),
   gmailLabelId: text('gmail_label_id'),
+  // When Gmail's push "watch" for this mailbox runs out (Gmail caps it at 7 days).
+  // Null when no watch is active. Renewed daily.
+  gmailWatchExpiresAt: timestamp('gmail_watch_expires_at'),
   gmailLabelName: text('gmail_label_name').default('Bank Transactions'),
   status: text('status').default('active').notNull(),
   lastSyncedAt: timestamp('last_synced_at'),

@@ -31,7 +31,8 @@ import { gmailFromQuery, matchTrackedSender } from '@/modules/tracked-sender/tra
 import * as iconv from 'iconv-lite';
 import { convert } from 'html-to-text';
 
-type TriggerSource = 'cron' | 'manual';
+// push: Gmail said the mailbox changed. Behaves like cron (recent mail only).
+type TriggerSource = 'cron' | 'manual' | 'push';
 
 export interface EnqueuePollOptions {
   delayMs?: number;
@@ -101,6 +102,40 @@ export interface ProcessedTransaction {
   category: string;
   refAmount: number;
   refCurrency: string;
+  // For the "you just spent X" notification (C5). Optional so callers that
+  // only build sync summaries keep working.
+  transactionId?: number;
+  amount?: number;
+  currency?: string;
+  isCredit?: boolean;
+  needsReview?: boolean;
+  /** The parser found no named merchant: the notification asks who it was. */
+  merchantNamed?: boolean;
+}
+
+// Moves between the user's own accounts and FX legs aren't spending: no ping.
+const SILENT_CATEGORIES = new Set<string>([CategoryEnum.SELF_TRANSFER, CategoryEnum.CURRENCY_CONVERSION]);
+const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
+
+/** Exact amount for a single transaction: "₦4,500", "$10.99". */
+function formatExactAmount(amount: number, currency: string): string {
+  const symbol = CURRENCY_SYMBOLS[currency] ?? `${currency} `;
+  const whole = Number.isInteger(amount);
+  return `${symbol}${amount.toLocaleString('en-US', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 })}`;
+}
+
+/** Title and body for one new transaction, e.g. "₦4,500 at Shoprite". */
+export function transactionNotificationText(t: ProcessedTransaction): { title: string; body: string } {
+  const amount = formatExactAmount(t.amount ?? t.refAmount, t.currency ?? t.refCurrency);
+  if (t.needsReview && !t.merchantNamed) {
+    return t.isCredit
+      ? { title: `${amount} received. Who sent it?`, body: 'Tap to add who it was from.' }
+      : { title: `New ${amount} payment. Who was it?`, body: 'Tap to add who it was for.' };
+  }
+  const title = !t.merchantNamed
+    ? `${amount} ${t.isCredit ? 'received' : 'spent'}`
+    : `${amount} ${t.isCredit ? 'from' : 'at'} ${t.merchant}`;
+  return { title, body: t.needsReview ? 'Tap to check the details.' : categoryLabel(t.category) };
 }
 
 // Kept in sync with the frontend's CATEGORY_LABELS
@@ -500,14 +535,16 @@ class IngestionService implements IIngestionService {
       // moment and would just spam a misleading notification), only when new
       // transactions for cron.
       const userId = connection.userId;
-      if ((isManualPoll && !hasMoreBacklog) || (!isManualPoll && processedCount > 0)) {
+      if (isManualPoll && !hasMoreBacklog) {
         await this.notificationService.create({
           userId,
           type: 'sync_complete',
-          title: processedCount > 0 ? 'Sync complete' : 'Sync complete — nothing new',
+          title: processedCount > 0 ? 'Sync complete' : 'Sync complete, nothing new',
           body: this.buildSyncNotificationBody(processedTransactions),
           data: { added: processedCount, connectionId },
         });
+      } else if (!isManualPoll && processedCount > 0) {
+        await this.notifyNewTransactions(userId, connectionId, processedTransactions);
       }
 
       if (processedCount > 0 && CONSTANTS.FEATURES.BUDGETING_ENABLED) {
@@ -597,6 +634,40 @@ class IngestionService implements IIngestionService {
     }
   }
 
+  /**
+   * The instant "you just spent X" ping after a push or scheduled sync: one
+   * notification per transaction for a few, one summary for more. Own-account
+   * transfers and FX legs stay silent.
+   */
+  private async notifyNewTransactions(
+    userId: number,
+    connectionId: number,
+    transactions: ProcessedTransaction[],
+  ): Promise<void> {
+    const visible = transactions.filter((t) => !SILENT_CATEGORIES.has(t.category));
+    if (visible.length === 0) return;
+    if (visible.length > MAX_INDIVIDUAL_NOTIFICATIONS) {
+      await this.notificationService.create({
+        userId,
+        type: 'sync_complete',
+        title: `${visible.length} new transactions`,
+        body: this.buildSyncNotificationBody(visible),
+        data: { added: visible.length, connectionId },
+      });
+      return;
+    }
+    for (const t of visible) {
+      const { title, body } = transactionNotificationText(t);
+      await this.notificationService.create({
+        userId,
+        type: 'new_transaction',
+        title,
+        body,
+        data: { transactionId: t.transactionId, connectionId, needsReview: !!t.needsReview },
+      });
+    }
+  }
+
   // Single/few transactions: name them. Bulk (first-time connect, large cron
   // batch): switch to a summarized digest instead of naming each one.
   private buildSyncNotificationBody(transactions: ProcessedTransaction[]): string {
@@ -620,7 +691,7 @@ class IngestionService implements IIngestionService {
         .map(([cat]) => categoryLabel(cat));
       const mostly = topCategories.length > 0 ? `, mostly ${topCategories.join(' and ')}` : '';
 
-      return `${transactions.length} transactions added — ${formatAmount(total, currency)} total${mostly}`;
+      return `${transactions.length} transactions added, ${formatAmount(total, currency)} total${mostly}`;
     }
 
     const named = transactions.map((t) => `${formatAmount(t.refAmount, t.refCurrency)} at ${t.merchant}`);
@@ -832,7 +903,18 @@ class IngestionService implements IIngestionService {
         `[Ingestion] Saved transaction ${transaction.id} for messageId=${messageId}: status=${parsed.status}${needsReview ? ` (${parsed.issues.join(',')})` : ''}, category=${category}, source=${categoryResolution.source}`,
       );
 
-      return { merchant, category, refAmount, refCurrency: user.refCurrency };
+      return {
+        merchant,
+        category,
+        refAmount,
+        refCurrency: user.refCurrency,
+        transactionId: transaction.id,
+        amount: parsed.amount,
+        currency,
+        isCredit: transactionType === TransactionTypeEnum.CREDIT,
+        needsReview,
+        merchantNamed: !!parsed.merchant,
+      };
     } catch (error) {
       logger.error(`Error processing message ${messageId} - ${error}`);
       await this.ingestionRepository.markProcessed({

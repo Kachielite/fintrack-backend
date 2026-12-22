@@ -8,6 +8,7 @@ export interface IEmailConnection {
   tokenExpiresAt: Date;
   gmailLabelId: string | null;
   gmailLabelName: string | null;
+  gmailWatchExpiresAt?: Date | null;
   status: string;
   lastSyncedAt: Date | null;
   lastSyncMessageCount: number | null;

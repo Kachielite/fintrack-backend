@@ -1,5 +1,5 @@
 import { inject, injectable } from 'tsyringe';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import Database from '@/common/lib/database';
 import { EmailConnectionSchema } from './email-connection.schema';
 import {
@@ -18,6 +18,10 @@ export interface IEmailConnectionRepository {
   findAllActive(): Promise<IEmailConnection[]>;
   /** Connections made before read-only access: they still have Vela's Gmail label. */
   findLegacyLabelled(): Promise<IEmailConnection[]>;
+  findActiveByGmailAddress(gmailAddress: string): Promise<IEmailConnection[]>;
+  /** Active connections whose Gmail watch is missing or ends before `before`. */
+  findWatchesDueBefore(before: Date): Promise<IEmailConnection[]>;
+  updateWatchExpiry(id: number, expiresAt: Date | null): Promise<void>;
   /**
    * Atomically clears the legacy label marker. Returns true only for the one
    * caller that cleared it, so a cleanup never runs twice for a connection.
@@ -223,6 +227,37 @@ class EmailConnectionRepositoryImpl implements IEmailConnectionRepository {
       .where(and(eq(EmailConnectionSchema.id, id), eq(EmailConnectionSchema.gmailLabelId, labelId)))
       .returning({ id: EmailConnectionSchema.id });
     return rows.length > 0;
+  }
+
+  async findActiveByGmailAddress(gmailAddress: string): Promise<IEmailConnection[]> {
+    return (await this.db.client
+      .select()
+      .from(EmailConnectionSchema)
+      .where(
+        and(
+          eq(sql`lower(${EmailConnectionSchema.gmailAddress})`, gmailAddress.toLowerCase()),
+          eq(EmailConnectionSchema.status, 'active'),
+        ),
+      )) as IEmailConnection[];
+  }
+
+  async findWatchesDueBefore(before: Date): Promise<IEmailConnection[]> {
+    return (await this.db.client
+      .select()
+      .from(EmailConnectionSchema)
+      .where(
+        and(
+          eq(EmailConnectionSchema.status, 'active'),
+          or(isNull(EmailConnectionSchema.gmailWatchExpiresAt), lt(EmailConnectionSchema.gmailWatchExpiresAt, before)),
+        ),
+      )) as IEmailConnection[];
+  }
+
+  async updateWatchExpiry(id: number, expiresAt: Date | null): Promise<void> {
+    await this.db.client
+      .update(EmailConnectionSchema)
+      .set({ gmailWatchExpiresAt: expiresAt, updatedAt: new Date() })
+      .where(eq(EmailConnectionSchema.id, id));
   }
 }
 

@@ -253,3 +253,7 @@ npm run db:migrate       # applies it
 ```
 
 Use `npm run db:studio` to browse data at `https://local.drizzle.studio`.
+
+## Gmail push (instant sync)
+
+See [docs/gmail-push-setup.md](docs/gmail-push-setup.md) for the one-time Google Cloud setup.

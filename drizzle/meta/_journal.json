@@ -183,6 +183,13 @@
       "when": 1797933600000,
       "tag": "0025_seed_tracked_senders",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797937200000,
+      "tag": "0026_gmail_watch_expiry",
+      "breakpoints": true
     }
   ]
 }

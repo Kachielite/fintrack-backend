@@ -7,7 +7,7 @@ const CONCURRENCY = parseInt(process.env.INGESTION_CONCURRENCY || '5', 10);
 
 export interface ConnectionJobData {
   connectionId: number;
-  source: 'cron' | 'manual';
+  source: 'cron' | 'manual' | 'push';
   // Gmail list pageToken to resume a chunked manual poll from — see
   // fintrack-backend#137. Absent for a fresh poll (cron, or the first chunk
   // of a manual one).

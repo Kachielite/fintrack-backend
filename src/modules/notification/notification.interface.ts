@@ -1,5 +1,6 @@
 export type NotificationType =
   | 'sync_complete'
+  | 'new_transaction'
   | 'sync_skipped'
   | 'sync_failed'
   | 'sync_paused'
