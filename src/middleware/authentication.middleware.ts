@@ -10,7 +10,9 @@ const authExclusions: Array<{ path: string; method: string }> = [
   { path: '/api/email-connections/google/callback', method: 'GET' },
 ];
 
-const authPrefixes = [
+// Every user-scoped controller must be listed here: a route outside these
+// prefixes runs with no req.user. test/auth-prefixes.test.ts enforces it.
+export const authPrefixes = [
   '/api/users',
   '/api/email-connections',
   '/api/banks',
@@ -23,6 +25,8 @@ const authPrefixes = [
   '/api/parser-rules',
   '/api/notifications',
   '/api/iris',
+  '/api/categories',
+  '/api/tracked-senders',
 ];
 
 @injectable()
