@@ -109,12 +109,12 @@ class InsightController extends BaseController {
     const userId = (req as unknown as IAuthenticatedRequest).user?.id as number;
 
     if (await this.service.hasActiveBackfill(userId)) {
-      throw new ConflictException("Still scanning your email history — check back in a few minutes.");
+      throw new ConflictException("Still scanning your email history. Check back in a few minutes.");
     }
 
     const canGenerate = await this.service.canGenerateWeeklyReport(userId);
     if (!canGenerate) {
-      throw new ConflictException("You already have this week's report — check back next Monday.");
+      throw new ConflictException("You already have this week's report. Check back next Monday.");
     }
 
     this.service.generateWeeklyReportForUser(userId).catch(() => null);

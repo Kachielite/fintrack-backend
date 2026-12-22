@@ -277,7 +277,7 @@ class TransactionController extends BaseController {
     await this.service.enqueueStatementImport(userId, prepared);
     return {
       status: 'processing',
-      message: "Your statement is being imported — we'll notify you when it's done.",
+      message: "Your statement is being imported. We'll notify you when it's done.",
     };
   }
 

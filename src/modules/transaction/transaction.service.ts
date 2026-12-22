@@ -819,12 +819,12 @@ class TransactionService implements ITransactionService {
 
     if (ext === 'xls') {
       throw new BadRequestException(
-        'Legacy .xls files are not supported yet — please re-save as .xlsx, or export as CSV, and try again.',
+        'Legacy .xls files are not supported yet. Please re-save as .xlsx, or export as CSV, and try again.',
       );
     }
     if (ext === 'doc') {
       throw new BadRequestException(
-        'Legacy .doc files are not supported — please save the document as .docx and try again.',
+        'Legacy .doc files are not supported. Please save the document as .docx and try again.',
       );
     }
     if (mimetype === 'text/csv' || mimetype === 'application/csv' || ext === 'csv') return 'csv';
@@ -899,7 +899,7 @@ class TransactionService implements ITransactionService {
       const text = result.text?.trim() ?? '';
       if (text.length < 20) {
         throw new BadRequestException(
-          "This PDF doesn't contain readable text — it may be a scanned image. Try exporting a text-based statement instead, or use CSV/Excel/Word.",
+          "This PDF doesn't contain readable text; it may be a scanned image. Try exporting a text-based statement instead, or use CSV/Excel/Word.",
         );
       }
       return text;
@@ -1058,7 +1058,7 @@ class TransactionService implements ITransactionService {
         const mapping = await this.aiAssistService.detectCsvMapping(headers, records.slice(0, 5));
         if (!mapping) {
           throw new BadRequestException(
-            "Could not figure out this file's format — make sure it has columns for date, description, and amount.",
+            "Could not figure out this file's format. Make sure it has columns for date, description, and amount.",
           );
         }
 
@@ -1220,7 +1220,7 @@ class TransactionService implements ITransactionService {
         defaultCurrency ?? user.refCurrency,
       );
       if (extracted === null) {
-        throw new BadRequestException('Could not analyze this document — please try again or use a different format.');
+        throw new BadRequestException('Could not analyze this document. Please try again or use a different format.');
       }
       if (extracted.length === 0) {
         throw new BadRequestException(
@@ -1296,7 +1296,7 @@ class TransactionService implements ITransactionService {
       await this.notificationService.create({
         userId,
         type: 'import_complete',
-        title: hasImported ? 'Import complete' : 'Import complete — nothing new',
+        title: hasImported ? 'Import complete' : 'Import complete, nothing new',
         body: hasImported
           ? `${result.imported} transaction${result.imported === 1 ? '' : 's'} imported` +
             (result.skippedDuplicates > 0 ? `, ${result.skippedDuplicates} duplicate${result.skippedDuplicates === 1 ? '' : 's'} skipped` : '')

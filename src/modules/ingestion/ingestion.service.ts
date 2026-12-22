@@ -552,7 +552,7 @@ class IngestionService implements IIngestionService {
     } catch (error) {
       if (error instanceof GmailAuthRevokedError) {
         logger.warn(`[Ingestion] Connection ${connectionId} requires re-auth (invalid_grant)`);
-        emit('error', { message: 'Gmail access was revoked — please reconnect your account' });
+        emit('error', { message: 'Gmail access was revoked. Please reconnect your account.' });
         // Terminal: retrying won't fix an invalid_grant, and this never reaches
         // the queue's own retry/failure bookkeeping since it returns instead of
         // throwing. Clear backfillPending directly here (for a manual chunk) so

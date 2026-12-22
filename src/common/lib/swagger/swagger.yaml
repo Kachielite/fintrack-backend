@@ -483,7 +483,7 @@ components:
           example: processing
         message:
           type: string
-          example: "Your statement is being imported — we'll notify you when it's done."
+          example: "Your statement is being imported. We'll notify you when it's done."
 
     ImportResult:
       type: object
@@ -781,7 +781,7 @@ components:
           example: spending_spike
         message:
           type: string
-          example: 'Your dining spend jumped 40% this month — ₦42,000 vs ₦30,000 last month.'
+          example: 'Your dining spend jumped 40% this month: ₦42,000 vs ₦30,000 last month.'
         contextData:
           type: object
           nullable: true
