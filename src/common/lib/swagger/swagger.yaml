@@ -855,6 +855,8 @@ components:
               properties:
                 connections_active: { type: integer, example: 1748 }
                 connections_stale: { type: integer, example: 12 }
+                connections_need_reconnect: { type: integer, example: 42 }
+                last_email_at: { type: string, format: date-time, nullable: true, example: '2026-05-08T09:12:00.000Z' }
                 emails_processed_30d: { type: integer, example: 4230 }
                 emails_failed_30d: { type: integer, example: 27 }
                 avg_parse_time_ms: { type: number, nullable: true, example: null }
@@ -877,9 +879,14 @@ components:
             connections:
               type: object
               properties:
-                total: { type: integer, example: 1760 }
+                total: { type: integer, example: 1790, description: Every connection, whatever its status }
                 active: { type: integer, example: 1748 }
-                stale: { type: integer, example: 12 }
+                stale: { type: integer, example: 12, description: Active but not synced in 24h (a subset of active) }
+                revoked: { type: integer, example: 38, description: The user must reconnect Gmail }
+                expired: { type: integer, example: 4 }
+                push_watching: { type: integer, example: 1740, description: Active connections with a current Gmail push watch }
+                no_tracked_senders: { type: integer, example: 3, description: Active connections whose user has no enabled bank sender }
+                last_email_at: { type: string, format: date-time, nullable: true, example: '2026-05-08T09:12:00.000Z' }
                 stale_list:
                   type: array
                   items:
@@ -905,6 +912,14 @@ components:
                 failed: { type: integer, example: 27 }
                 unparsed: { type: integer, example: 6 }
                 unknown_sender: { type: integer, example: 41 }
+            review_reasons_30d:
+              type: array
+              description: Why transactions were flagged for review in the last 30 days, most common first
+              items:
+                type: object
+                properties:
+                  reason: { type: string, example: currency_guessed }
+                  count: { type: integer, example: 12 }
 
     AdminIngestionTimeline:
       type: object

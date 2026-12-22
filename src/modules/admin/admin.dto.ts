@@ -55,6 +55,8 @@ export const AdminOverviewResponseSchema = z.object({
   ingestion: z.object({
     connections_active: z.number(),
     connections_stale: z.number(),
+    connections_need_reconnect: z.number(),
+    last_email_at: z.string().datetime().nullable(),
     emails_processed_30d: z.number(),
     emails_failed_30d: z.number(),
     avg_parse_time_ms: z.number().nullable(),
@@ -73,6 +75,11 @@ export const IngestionHealthResponseSchema = z.object({
     total: z.number(),
     active: z.number(),
     stale: z.number(),
+    revoked: z.number(),
+    expired: z.number(),
+    push_watching: z.number(),
+    no_tracked_senders: z.number(),
+    last_email_at: z.string().datetime().nullable(),
     stale_list: z.array(z.object({
       connection_id: z.number(),
       gmail_address: z.string(),
@@ -94,6 +101,7 @@ export const IngestionHealthResponseSchema = z.object({
     unparsed: z.number(),
     unknown_sender: z.number(),
   }),
+  review_reasons_30d: z.array(z.object({ reason: z.string(), count: z.number() })),
 });
 export type IngestionHealthResponseDTO = z.infer<typeof IngestionHealthResponseSchema>;
 

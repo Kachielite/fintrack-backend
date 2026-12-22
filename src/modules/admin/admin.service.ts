@@ -134,6 +134,8 @@ class AdminService implements IAdminService {
       ingestion: {
         connections_active: ingestionStats.connectionsActive,
         connections_stale: ingestionStats.connectionsStale,
+        connections_need_reconnect: ingestionStats.connectionsRevoked + ingestionStats.connectionsExpired,
+        last_email_at: ingestionStats.lastEmailAt?.toISOString() ?? null,
         emails_processed_30d: ingestionStats.emailsProcessed30d,
         emails_failed_30d: ingestionStats.emailsFailed30d,
         avg_parse_time_ms: null,
@@ -163,16 +165,25 @@ class AdminService implements IAdminService {
   }
 
   async getIngestionHealth(): Promise<IngestionHealthResponseDTO> {
-    const stats = await this.adminRepository.getIngestionStats();
+    const [stats, reviewReasons] = await Promise.all([
+      this.adminRepository.getIngestionStats(),
+      this.adminRepository.getReviewReasons30d(),
+    ]);
     const failureRatePct = stats.emailsProcessed30d > 0
       ? parseFloat(((stats.emailsFailed30d / stats.emailsProcessed30d) * 100).toFixed(2))
       : 0;
 
     return {
       connections: {
-        total: stats.connectionsActive + stats.connectionsStale,
+        // Stale connections are a subset of active ones; total counts every connection.
+        total: stats.connectionsTotal,
         active: stats.connectionsActive,
         stale: stats.connectionsStale,
+        revoked: stats.connectionsRevoked,
+        expired: stats.connectionsExpired,
+        push_watching: stats.pushWatching,
+        no_tracked_senders: stats.noTrackedSenders,
+        last_email_at: stats.lastEmailAt?.toISOString() ?? null,
         stale_list: stats.staleList.map((s) => ({
           connection_id: s.connectionId,
           gmail_address: s.gmailAddress,
@@ -194,6 +205,7 @@ class AdminService implements IAdminService {
         unparsed: stats.emailsUnparsed30d,
         unknown_sender: stats.emailsUnknownSender30d,
       },
+      review_reasons_30d: reviewReasons,
     };
   }
 
