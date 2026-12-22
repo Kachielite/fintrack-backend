@@ -27,11 +27,16 @@ import { CONSTANTS } from '@/common/configuration/constants';
 import { getIngestionQueue } from './ingestion.queue';
 import { GmailAuthRevokedError } from '@/modules/email-connection/email-connection.service';
 import { ITrackedSenderRepository } from '@/modules/tracked-sender/tracked-sender.repository';
-import { matchTrackedSender } from '@/modules/tracked-sender/tracked-sender.matching';
+import { gmailFromQuery, matchTrackedSender } from '@/modules/tracked-sender/tracked-sender.matching';
 import * as iconv from 'iconv-lite';
 import { convert } from 'html-to-text';
 
 type TriggerSource = 'cron' | 'manual';
+
+export interface EnqueuePollOptions {
+  delayMs?: number;
+  dedupeId?: string;
+}
 const CATEGORY_CACHE_TTL_MS = 5 * 60 * 1000;
 // A manual poll (fresh backfill or "sync now" after a while away) can have a large
 // outstanding backlog, unlike the steady-state cron cadence which rarely sees more
@@ -160,7 +165,7 @@ export interface IIngestionService {
     backfillCutoffDate?: string,
     invokedFromQueue?: boolean,
   ): Promise<void>;
-  enqueuePoll(connectionId: number, source?: TriggerSource): Promise<void>;
+  enqueuePoll(connectionId: number, source?: TriggerSource, opts?: EnqueuePollOptions): Promise<void>;
   reconcileFailedBackfill(connectionId: number): Promise<void>;
   /**
    * Re-fetches and reprocesses messages still marked retryable (e.g. a
@@ -234,15 +239,23 @@ class IngestionService implements IIngestionService {
     }
   }
 
-  async enqueuePoll(connectionId: number, source: TriggerSource = 'manual'): Promise<void> {
+  async enqueuePoll(connectionId: number, source: TriggerSource = 'manual', opts: EnqueuePollOptions = {}): Promise<void> {
     const queue = getIngestionQueue();
     if (queue) {
-      await queue.add('poll', { connectionId, source }, { priority: 1 });
+      await queue.add('poll', { connectionId, source }, {
+        priority: 1,
+        ...(opts.delayMs ? { delay: opts.delayMs } : {}),
+        // Several quick changes (e.g. picking three banks one by one) collapse
+        // into a single poll instead of overlapping ones.
+        ...(opts.dedupeId ? { deduplication: { id: opts.dedupeId, ttl: Math.max(opts.delayMs ?? 0, 1000) } } : {}),
+      });
     } else {
-      // No Redis — fire and forget directly, matching original behaviour.
-      this.pollConnection(connectionId, source).catch((err) =>
-        logger.error(`[Ingestion] Direct poll failed for connection ${connectionId} - ${err}`),
-      );
+      // No Redis: fire and forget directly, matching original behaviour.
+      setTimeout(() => {
+        this.pollConnection(connectionId, source).catch((err) =>
+          logger.error(`[Ingestion] Direct poll failed for connection ${connectionId} - ${err}`),
+        );
+      }, opts.delayMs ?? 0);
     }
   }
 
@@ -261,7 +274,7 @@ class IngestionService implements IIngestionService {
     for (const [connectionId, messageIds] of byConnection) {
       try {
         const connection = await this.connectionRepository.findByIdOnly(connectionId);
-        if (!connection || !connection.gmailLabelId) continue;
+        if (!connection) continue;
         const oauth2Client = await this.emailConnectionService.getOAuth2Client(connection);
         const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
 
@@ -346,15 +359,21 @@ class IngestionService implements IIngestionService {
         return;
       }
 
-      if (!connection.gmailLabelId) {
-        logger.info(`[Ingestion] Connection ${connectionId} has no label set, skipping`);
-        emit('error', { message: 'No Gmail label configured' });
+      // Only email from the user's tracked bank senders is ever fetched: Gmail
+      // does the filtering, so no other mail reaches this server.
+      const senders = await this.trackedSenderRepository.findEnabledByUser(connection.userId);
+      const fromQuery = gmailFromQuery(senders);
+      if (!fromQuery) {
+        logger.info(`[Ingestion] Connection ${connectionId} has no tracked bank senders, skipping`);
+        emit('error', { code: 'NO_TRACKED_SENDERS', message: 'Choose your banks so Vela knows which emails to read.' });
+        if (source === 'manual') {
+          await this.connectionRepository.updateBackfillPending(connectionId, false).catch(() => {});
+        }
         return;
       }
 
-      const labelName = connection.gmailLabelName ?? 'Bank Transactions';
-      emit('searching', { labelName });
-      logger.info(`[Ingestion] Searching Gmail label "${labelName}" for connection ${connectionId}`);
+      emit('searching', { labelName: 'your bank emails', senders: senders.length });
+      logger.info(`[Ingestion] Searching ${senders.length} tracked sender(s) for connection ${connectionId}`);
 
       const oauth2Client = await this.emailConnectionService.getOAuth2Client(connection);
       const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
@@ -393,17 +412,16 @@ class IngestionService implements IIngestionService {
 
       const listResp = await gmail.users.messages.list({
         userId: 'me',
-        labelIds: [connection.gmailLabelId],
         maxResults: isManualPoll ? INGESTION_BACKFILL_CHUNK_SIZE : 50,
         pageToken: effectivePageToken,
-        ...(isManualPoll ? { q: `after:${resolvedCutoffDate}` } : {}),
+        q: isManualPoll ? `${fromQuery} after:${resolvedCutoffDate}` : fromQuery,
       });
 
       const messages = listResp.data.messages || [];
       const total = messages.length;
       const nextPageToken = listResp.data.nextPageToken;
       const hasMoreBacklog = isManualPoll && !!nextPageToken;
-      logger.info(`[Ingestion] Found ${total} messages in label "${labelName}" for connection ${connectionId}${hasMoreBacklog ? ' (more queued for a paced follow-up)' : ''}`);
+      logger.info(`[Ingestion] Found ${total} bank emails for connection ${connectionId}${hasMoreBacklog ? ' (more queued for a paced follow-up)' : ''}`);
 
       // Persisted so other features (Iris's first insight, in particular) can
       // tell a connection's transaction set isn't final yet, independent of any
@@ -585,7 +603,7 @@ class IngestionService implements IIngestionService {
     const BULK_THRESHOLD = 5;
 
     if (transactions.length === 0) {
-      return 'No new bank emails were found in your label.';
+      return 'No new bank emails were found.';
     }
 
     if (transactions.length > BULK_THRESHOLD) {

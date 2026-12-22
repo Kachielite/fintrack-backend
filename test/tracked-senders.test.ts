@@ -73,13 +73,17 @@ describe('TrackedSenderService', () => {
       findBySenderEmail: async (email: string) => (email.endsWith('@harborbank.example.ng') ? { bank: BANKS[0], source: 'domain' } : null),
     };
     const ingestionRepo = { requeueUnknownSenderForUser: async () => { requeued++; return 0; } };
+    let synced = 0;
+    const connectionRepo = { findAllByUser: async () => [] };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const service = new TrackedSenderService(repo as any, bankRepo as any, ingestionRepo as any);
-    return { service, rows, requeued: () => requeued };
+    const service = new TrackedSenderService(repo as any, bankRepo as any, ingestionRepo as any, connectionRepo as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (service as any).syncHistory = async () => { synced++; };
+    return { service, rows, requeued: () => requeued, synced: () => synced };
   }
 
-  test('picking a bank tracks its known address and domain, then requeues skipped email', async () => {
-    const { service, rows, requeued } = makeService();
+  test('picking a bank tracks its known address and domain, then requeues skipped email and syncs history', async () => {
+    const { service, rows, requeued, synced } = makeService();
     const list = await service.pickBanks(5, [1]);
     assert.deepEqual(rows.map((r) => [r.sender, r.bankId, r.source]), [
       ['alerts@harborbank.example.ng', 1, 'picked'],
@@ -87,6 +91,7 @@ describe('TrackedSenderService', () => {
     ]);
     assert.equal(list[0].bank_name, 'Harbor Bank');
     assert.equal(requeued(), 1);
+    assert.equal(synced(), 1);
   });
 
   test('picking the same bank twice adds nothing new', async () => {

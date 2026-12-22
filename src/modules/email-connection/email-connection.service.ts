@@ -177,10 +177,6 @@ class EmailConnectionService implements IEmailConnectionService {
         });
       }
 
-      this.backfillExistingEmails(connection.id, labelId, oauth2Client).catch((err) => {
-        logger.error(`[EmailConnection] Backfill failed for connection ${connection.id}: ${err?.message}`);
-      });
-
       return { ...this.mapToDTO(connection), already_connected: alreadyConnected };
     } catch (error) {
       if (error instanceof PlanLimitException) throw error;
@@ -216,21 +212,9 @@ class EmailConnectionService implements IEmailConnectionService {
       const connection = await this.connectionRepository.findById(id, userId);
       if (!connection) throw new ResourceNotFoundException('Email connection not found');
 
-      // Capture label info before entering the async callback.
-      const labelId = connection.gmailLabelId;
-
+      // Fetching is by tracked bank sender now, so nothing in the user's inbox
+      // needs relabelling first.
       setImmediate(async () => {
-        // Re-apply the Gmail label to any matching emails that arrived since the last sync.
-        // This ensures newly matched emails are in the label before polling fetches them.
-        if (labelId) {
-          try {
-            const oauth2Client = await this.getOAuth2Client(connection);
-            await this.backfillExistingEmails(id, labelId, oauth2Client);
-          } catch (err) {
-            logger.error(`[EmailConnection] Re-label step failed for connection ${id}: ${err}`);
-          }
-        }
-
         const { container } = require('tsyringe');
         const IngestionService = require('@/modules/ingestion/ingestion.service').default;
         const ingestionService = container.resolve(IngestionService);
@@ -434,36 +418,6 @@ class EmailConnectionService implements IEmailConnectionService {
         },
       },
     });
-  }
-
-  private async backfillExistingEmails(
-    connectionId: number,
-    labelId: string,
-    oauth2Client: any,
-  ): Promise<void> {
-    const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
-
-    const searchRes = await gmail.users.messages.list({
-      userId: 'me',
-      q: `${UNIVERSAL_FILTER_QUERY}${BACKFILL_QUERY_SUFFIX}`,
-      maxResults: BACKFILL_MAX_MESSAGES,
-    });
-
-    const messages = searchRes.data.messages;
-    if (!messages || messages.length === 0) return;
-
-    const ids = messages.filter((m) => m.id).map((m) => m.id!);
-    if (ids.length === 0) return;
-
-    await gmail.users.messages.batchModify({
-      userId: 'me',
-      requestBody: {
-        ids,
-        addLabelIds: [labelId],
-      },
-    });
-
-    logger.info(`[EmailConnection] Backfilled ${ids.length} messages for connection ${connectionId}`);
   }
 
   private createOAuth2Client(redirectUri?: string) {
