@@ -565,7 +565,11 @@ class TransactionService implements ITransactionService {
       const transaction = await this.transactionRepository.findById(id, userId);
       if (!transaction) throw new ResourceNotFoundException('Transaction not found');
 
-      const updateData: Partial<ITransaction> = { status: TransactionStatusEnum.CORRECTED };
+      // A note is the user's own annotation, not a fix to what the parser read, so a
+      // note-only edit leaves the status alone (it must not clear a review flag).
+      const isNoteOnly = data.note !== undefined && Object.keys(data).every((key) => key === 'note');
+      const updateData: Partial<ITransaction> = isNoteOnly ? {} : { status: TransactionStatusEnum.CORRECTED };
+      if (data.note !== undefined) updateData.note = data.note ? data.note : null;
       if (data.merchant) updateData.merchant = data.merchant;
       if (data.category) updateData.category = data.category;
       if (data.transaction_type) updateData.transactionType = data.transaction_type;
@@ -794,6 +798,7 @@ class TransactionService implements ITransactionService {
         status: TransactionStatusEnum.VERIFIED,
         reference: data.reference,
         balance: data.balance,
+        note: data.note || undefined,
       });
 
       return transaction;

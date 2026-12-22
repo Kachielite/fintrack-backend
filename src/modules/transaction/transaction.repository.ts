@@ -80,6 +80,7 @@ class TransactionRepositoryImpl implements ITransactionRepository {
         originalCategory: data.category,
         reference: data.reference,
         balance: data.balance,
+        note: data.note,
         reviewReasons: data.reviewReasons?.length ? data.reviewReasons : null,
       })
       .returning();
@@ -110,6 +111,7 @@ class TransactionRepositoryImpl implements ITransactionRepository {
         originalCategory: TransactionSchema.originalCategory,
         reference: TransactionSchema.reference,
         balance: TransactionSchema.balance,
+        note: TransactionSchema.note,
         excludeFromTotals: TransactionSchema.excludeFromTotals,
         createdAt: TransactionSchema.createdAt,
         updatedAt: TransactionSchema.updatedAt,
@@ -175,6 +177,7 @@ class TransactionRepositoryImpl implements ITransactionRepository {
         originalCategory: TransactionSchema.originalCategory,
         reference: TransactionSchema.reference,
         balance: TransactionSchema.balance,
+        note: TransactionSchema.note,
         excludeFromTotals: TransactionSchema.excludeFromTotals,
         createdAt: TransactionSchema.createdAt,
         updatedAt: TransactionSchema.updatedAt,

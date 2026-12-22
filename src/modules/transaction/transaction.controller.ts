@@ -495,6 +495,12 @@ class TransactionController extends BaseController {
    *               amount:
    *                 type: number
    *                 example: -5200
+   *               note:
+   *                 type: string
+   *                 nullable: true
+   *                 maxLength: 500
+   *                 description: The user's note. Empty string or null clears it. A note-only edit keeps the status.
+   *                 example: Split with Ada
    *     responses:
    *       '200':
    *         description: Corrected transaction
