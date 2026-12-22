@@ -5,6 +5,8 @@ import { UpdateUserDTO, CompleteOnboardingDTO, UserResponseDTO } from './user.dt
 import { IGeneralResponse } from '@/common/types/interface';
 import { InternalServerException, ResourceNotFoundException } from '@/common/exception';
 import logger from '@/common/lib/logger';
+import { IEmailConnectionRepository } from '@/modules/email-connection/email-connection.repository';
+import { revokeGoogleGrant } from '@/modules/email-connection/google-revoke';
 
 const DELETION_GRACE_PERIOD_DAYS = 14;
 
@@ -18,7 +20,10 @@ export interface IUserService {
 
 @injectable()
 class UserService implements IUserService {
-  constructor(@inject('IUserRepository') private userRepository: IUserRepository) {}
+  constructor(
+    @inject('IUserRepository') private userRepository: IUserRepository,
+    @inject('IEmailConnectionRepository') private emailConnectionRepository: IEmailConnectionRepository,
+  ) {}
 
   async getMe(userId: number): Promise<UserResponseDTO> {
     try {
@@ -96,6 +101,12 @@ class UserService implements IUserService {
 
       const pending = await this.userRepository.findPendingDeletionOlderThan(cutoff);
       for (const user of pending) {
+        // Revoke Vela's Gmail access before the rows (and their tokens) disappear;
+        // otherwise the grant would outlive the account in the user's Google settings.
+        const connections = await this.emailConnectionRepository.findAllByUser(user.id);
+        for (const c of connections) {
+          await revokeGoogleGrant(c.id, c.encryptedRefreshToken, c.encryptedAccessToken);
+        }
         await this.userRepository.hardDeleteUser(user.id);
         logger.info(`[User] Purged user ${user.id} after 14-day deletion grace period`);
       }

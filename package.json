@@ -33,6 +33,7 @@
     "test:cost-calculator": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/cost-calculator.test.ts",
     "test:admin-ai-usage-per-model-cost": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/admin-ai-usage-per-model-cost.test.ts",
     "test:parser-rule-blueprint-name-redaction": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/parser-rule-blueprint-name-redaction.test.ts",
+    "test:gmail-oauth-security": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-oauth-security.test.ts",
     "test:email-parser": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/email-parser.test.ts"
   },
   "keywords": [],
