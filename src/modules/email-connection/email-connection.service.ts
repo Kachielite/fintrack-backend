@@ -23,6 +23,8 @@ import {
 import { IEmailConnection } from './email-connection.interface';
 import { ConnectionStatusEnum } from './email-connection.enum';
 import { IGeneralResponse } from '@/common/types/interface';
+import { createOAuthState } from './oauth-state';
+import { revokeGoogleGrant } from './google-revoke';
 
 const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.modify',
@@ -88,7 +90,7 @@ class EmailConnectionService implements IEmailConnectionService {
   getAuthUrl(userId: number): string {
     logger.info(`[Gmail OAuth] GOOGLE_REDIRECT_URI = "${CONSTANTS.GOOGLE_REDIRECT_URI}"`);
     const oauth2Client = this.createOAuth2Client();
-    const state = Buffer.from(JSON.stringify({ userId })).toString('base64url');
+    const state = createOAuthState(userId);
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       scope: GMAIL_SCOPES,
@@ -284,14 +286,7 @@ class EmailConnectionService implements IEmailConnectionService {
       const connection = await this.connectionRepository.findById(id, userId);
       if (!connection) throw new ResourceNotFoundException('Email connection not found');
 
-      try {
-        const accessToken = tokenEncryptionService.decrypt(connection.encryptedAccessToken);
-        await fetch(`https://oauth2.googleapis.com/revoke?token=${accessToken}`, {
-          method: 'POST',
-        });
-      } catch {
-        logger.warn(`Failed to revoke Google token for connection ${id}`);
-      }
+      await revokeGoogleGrant(id, connection.encryptedRefreshToken, connection.encryptedAccessToken);
 
       await this.connectionRepository.delete(id, userId);
       return { success: true, message: 'Email connection removed', data: null };

@@ -19,11 +19,27 @@ const consoleFormat = winston.format.printf(({ level, message, timestamp }) => {
 
 const isProduction = process.env.NODE_ENV === 'production';
 
+// Email addresses (users' Gmail addresses, personal senders) must never reach
+// log files or the hosted log tail. Keep the first character and the domain so
+// a bank sender like alerts@bank.com stays recognisable as "a***@bank.com".
+const EMAIL_RE = /\b([A-Za-z0-9])[A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b/g;
+
+export function redactEmails(text: string): string {
+  return text.replace(EMAIL_RE, '$1***@$2');
+}
+
+const redactPii = winston.format((info) => {
+  if (typeof info.message === 'string') info.message = redactEmails(info.message);
+  if (typeof info.stack === 'string') info.stack = redactEmails(info.stack);
+  return info;
+});
+
 const logger = winston.createLogger({
   level: isProduction ? 'info' : 'debug',
   format: winston.format.combine(
-    winston.format.timestamp(),
     winston.format.errors({ stack: true }),
+    redactPii(),
+    winston.format.timestamp(),
     winston.format.json(),
   ),
   transports: [

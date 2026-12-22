@@ -24,6 +24,7 @@ import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { ExpressAdapter } from '@bull-board/express';
 import { getIngestionQueue } from '@/modules/ingestion/ingestion.queue';
 import { HttpError } from '@/common/exception/http-error';
+import { consumeOAuthState } from '@/modules/email-connection/oauth-state';
 
 @injectable()
 class App {
@@ -132,9 +133,15 @@ class App {
       }
 
       try {
-        const decoded = JSON.parse(Buffer.from(state as string, 'base64url').toString());
-        const userId = Number(decoded.userId);
-        if (!userId) throw new Error('Invalid state');
+        let userId: number;
+        try {
+          userId = await consumeOAuthState(String(state));
+        } catch (stateErr) {
+          // Forged, expired or replayed state: never attach a Gmail account on it.
+          logger.warn(`Gmail OAuth callback rejected - ${stateErr}`);
+          res.redirect(`${APP_DEEP_LINK}?error=invalid_state`);
+          return;
+        }
 
         const EmailConnectionServiceClass = require('@/modules/email-connection/email-connection.service').default;
         const emailConnectionService = container.resolve<{ handleCallback(userId: number, data: { code: string; redirect_uri: string }): Promise<{ id: number }> }>(EmailConnectionServiceClass);
