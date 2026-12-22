@@ -102,6 +102,24 @@ class TransactionController extends BaseController {
    *         schema:
    *           type: string
    *           example: Shoprite
+   *       - in: query
+   *         name: transaction_type
+   *         schema:
+   *           type: string
+   *           enum: [debit, credit]
+   *         description: debit for money out, credit for money in
+   *       - in: query
+   *         name: amount_min
+   *         schema:
+   *           type: number
+   *           minimum: 0
+   *         description: Inclusive lower bound on the amount in the user's reference currency (refAmount), sign ignored
+   *       - in: query
+   *         name: amount_max
+   *         schema:
+   *           type: number
+   *           minimum: 0
+   *         description: Inclusive upper bound on the amount in the user's reference currency (refAmount), sign ignored
    *     responses:
    *       '200':
    *         description: Paginated list of transactions

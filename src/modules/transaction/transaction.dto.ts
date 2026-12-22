@@ -29,19 +29,30 @@ const numberList = z
   .transform((val) => val.split(',').map((s) => Number(s.trim())).filter((n) => !isNaN(n)))
   .optional();
 
-export const TransactionQuerySchema = z.object({
-  page: z.coerce.number().default(1),
-  limit: z.coerce.number().default(20),
-  category: stringList,
-  currency: stringList,
-  bank_id: numberList,
-  account_id: numberList,
-  status: z.nativeEnum(TransactionStatusEnum).optional(),
-  date_from: z.string().datetime().optional(),
-  date_to: z.string().datetime().optional(),
-  search: z.string().optional(),
-  exclude_from_totals: z.coerce.boolean().optional(),
-});
+export const TransactionQuerySchema = z
+  .object({
+    page: z.coerce.number().default(1),
+    limit: z.coerce.number().default(20),
+    category: stringList,
+    currency: stringList,
+    bank_id: numberList,
+    account_id: numberList,
+    status: z.nativeEnum(TransactionStatusEnum).optional(),
+    date_from: z.string().datetime().optional(),
+    date_to: z.string().datetime().optional(),
+    search: z.string().optional(),
+    exclude_from_totals: z.coerce.boolean().optional(),
+    // Money out (debit) or money in (credit).
+    transaction_type: z.nativeEnum(TransactionTypeEnum).optional(),
+    // Inclusive bounds on the payment's size in the user's reference currency
+    // (refAmount, the value totals use), so one range works across currencies.
+    amount_min: z.coerce.number().nonnegative().optional(),
+    amount_max: z.coerce.number().nonnegative().optional(),
+  })
+  .refine(
+    (q) => q.amount_min === undefined || q.amount_max === undefined || q.amount_min <= q.amount_max,
+    { message: 'amount_min must not be greater than amount_max', path: ['amount_min'] },
+  );
 export type TransactionQueryDTO = z.infer<typeof TransactionQuerySchema>;
 
 export const TransactionSummaryQuerySchema = z.object({

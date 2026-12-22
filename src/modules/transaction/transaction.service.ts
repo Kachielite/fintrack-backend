@@ -181,6 +181,9 @@ class TransactionService implements ITransactionService {
         dateTo: query.date_to ? new Date(query.date_to) : undefined,
         search: query.search,
         excludeFromTotals: query.exclude_from_totals,
+        transactionType: query.transaction_type,
+        refAmountMin: query.amount_min,
+        refAmountMax: query.amount_max,
       });
     } catch (error) {
       logger.error(`Error listing transactions for user ${userId} - ${error}`);

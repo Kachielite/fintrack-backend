@@ -137,6 +137,10 @@ class TransactionRepositoryImpl implements ITransactionRepository {
     if (filter.search) conditions.push(ilike(TransactionSchema.merchant, `%${filter.search}%`));
     if (filter.excludeFromTotals !== undefined)
       conditions.push(eq(TransactionSchema.excludeFromTotals, filter.excludeFromTotals));
+    if (filter.transactionType) conditions.push(eq(TransactionSchema.transactionType, filter.transactionType));
+    // refAmount is stored unsigned, so these bound the payment's size whatever its direction.
+    if (filter.refAmountMin !== undefined) conditions.push(gte(TransactionSchema.refAmount, filter.refAmountMin));
+    if (filter.refAmountMax !== undefined) conditions.push(lte(TransactionSchema.refAmount, filter.refAmountMax));
 
     const whereClause = and(...conditions);
     const offset = (filter.page - 1) * filter.limit;
