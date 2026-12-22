@@ -59,6 +59,8 @@ gcloud iam service-accounts add-iam-policy-binding \
 
 ## 4. Backend environment variables
 
+In production these are GitHub repository variables (Settings, Secrets and variables, Actions, Variables). The deploy workflow writes them into the server's `.env`.
+
 | Variable | Value |
 | --- | --- |
 | `GMAIL_PUBSUB_TOPIC` | `projects/YOUR_PROJECT_ID/topics/gmail-push` |
