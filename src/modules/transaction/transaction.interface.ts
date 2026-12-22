@@ -6,7 +6,6 @@ export interface ITransaction {
   emailConnectionId: number | null;
   bankId: number | null;
   accountId: number | null;
-  parserTemplateId: number | null;
   gmailMessageId: string | null;
   merchant: string;
   category: string;
@@ -37,7 +36,6 @@ export interface ICreateTransaction {
   emailConnectionId?: number;
   bankId?: number;
   accountId?: number;
-  parserTemplateId?: number;
   gmailMessageId?: string;
   merchant: string;
   originalMerchant?: string;

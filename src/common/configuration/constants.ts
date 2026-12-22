@@ -90,12 +90,6 @@ export const CONSTANTS = {
   GMAIL_PUSH_SERVICE_ACCOUNT: process.env.GMAIL_PUSH_SERVICE_ACCOUNT || '',
   GMAIL_POLL_INTERVAL_MINUTES: parseInt(process.env.GMAIL_POLL_INTERVAL_MINUTES || '15', 10),
 
-  // Templates reach 'production' by passing a real audit (blueprint-match
-  // evidence or an AI judge) — that's the eligibility check for use. This
-  // threshold only gates *demotion* back to candidate once real usage data
-  // exists (parser-rule.service.ts's recordFailure) — see fintrack-backend#154
-  // for why a separate confidence-based usage gate was removed.
-  REGEX_REAUDIT_THRESHOLD: parseFloat(process.env.REGEX_REAUDIT_THRESHOLD || '0.60'),
 
   // Per-connection daily cap on AI extraction calls (fintrack-backend#166) — the
   // September ingestion incident's real damage was unbounded AI spend from one

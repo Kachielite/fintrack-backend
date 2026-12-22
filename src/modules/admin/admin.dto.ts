@@ -28,37 +28,20 @@ export const AdminDateRangeSchema = z.object({
 });
 export type AdminDateRangeDTO = z.infer<typeof AdminDateRangeSchema>;
 
-export const RegexTemplateQuerySchema = z.object({
-  page: z.coerce.number().default(1),
-  limit: z.coerce.number().default(25),
-  status: z.string().optional(),
-  bank_id: z.coerce.number().optional(),
-  sort_by: z.enum(['confidence_score', 'match_count', 'created_at', 'last_failed_at']).default('created_at'),
-  sort_order: z.enum(['asc', 'desc']).default('desc'),
-});
-export type RegexTemplateQueryDTO = z.infer<typeof RegexTemplateQuerySchema>;
-
 export const AdminOverviewResponseSchema = z.object({
   snapshot_at: z.string().datetime(),
   transactions: z.object({
     total_count: z.number(),
     total_count_30d: z.number(),
-    handled_by_regex: z.number(),
-    handled_by_ai: z.number(),
-    regex_rate_pct: z.number(),
-    regex_rate_30d_pct: z.number(),
     failed_ingestion_count: z.number(),
     unverified_count: z.number(),
   }),
-  regex_engine: z.object({
-    total_templates: z.number(),
-    production: z.number(),
-    candidate: z.number(),
-    failed_audit: z.number(),
-    degrading: z.number(),
-    avg_confidence_score: z.number(),
-    banks_with_coverage: z.number(),
-    banks_without_coverage: z.number(),
+  parser_30d: z.object({
+    auto_saved: z.number(),
+    needs_review: z.number(),
+    auto_save_rate_pct: z.number().nullable(),
+    emails_unparsed: z.number(),
+    emails_unknown_sender: z.number(),
   }),
   users: z.object({
     total: z.number(),
@@ -85,110 +68,6 @@ export const AdminOverviewResponseSchema = z.object({
 });
 export type AdminOverviewResponseDTO = z.infer<typeof AdminOverviewResponseSchema>;
 
-export const RegexHealthResponseSchema = z.object({
-  as_of: z.string().datetime(),
-  overall_regex_rate_pct: z.number(),
-  trend: z.array(z.object({
-    date: z.string(),
-    regex_count: z.number(),
-    ai_count: z.number(),
-    regex_rate_pct: z.number(),
-  })),
-  by_bank: z.array(z.object({
-    bank_id: z.number(),
-    bank_name: z.string(),
-    short_code: z.string(),
-    production_templates: z.number(),
-    avg_confidence: z.number(),
-    transaction_count_30d: z.number(),
-    regex_rate_pct: z.number(),
-    correction_rate_pct: z.number(),
-    status: z.enum(['healthy', 'degrading', 'no_coverage']),
-  })),
-  templates_added_30d: z.number(),
-  templates_modified_30d: z.number(),
-  templates_deprecated_30d: z.number(),
-  // Per-connection, not per-bank: a spike here is the signature of both "new
-  // bank format" and "runaway backfill" (the September incident was one
-  // connection, not a bank-wide issue, so by_bank alone wouldn't have shown
-  // it). Only includes connections with activity in the window. See
-  // fintrack-backend#169.
-  by_connection: z.array(z.object({
-    connection_id: z.number(),
-    gmail_address: z.string(),
-    tx_count: z.number(),
-    regex_count: z.number(),
-    ai_count: z.number(),
-    ai_share_pct: z.number(),
-    alert: z.boolean(),
-  })),
-});
-export type RegexHealthResponseDTO = z.infer<typeof RegexHealthResponseSchema>;
-
-export const RegexTemplateListSchema = z.object({
-  page: z.number(),
-  limit: z.number(),
-  total_items: z.number(),
-  pages: z.number(),
-  items: z.array(z.object({
-    id: z.number(),
-    bank_name: z.string(),
-    version: z.number(),
-    description: z.string().nullable(),
-    status: z.string(),
-    confidence_score: z.number(),
-    match_count: z.number(),
-    fail_count: z.number(),
-    correction_count: z.number(),
-    created_by: z.string(),
-    audit_passed_at: z.string().nullable(),
-    promoted_at: z.string().nullable(),
-    last_failed_at: z.string().nullable(),
-    created_at: z.string(),
-  })),
-});
-export type RegexTemplateListDTO = z.infer<typeof RegexTemplateListSchema>;
-
-export const AuditQueueResponseSchema = z.object({
-  total_pending: z.number(),
-  items: z.array(z.object({
-    template_id: z.number(),
-    bank_name: z.string(),
-    version: z.number(),
-    created_at: z.string(),
-    hours_waiting: z.number(),
-    triggered_by_tx_id: z.number().nullable(),
-  })),
-});
-export type AuditQueueResponseDTO = z.infer<typeof AuditQueueResponseSchema>;
-
-export const RegexGapsResponseSchema = z.object({
-  total_banks_with_gaps: z.number(),
-  items: z.array(z.object({
-    bank_id: z.number(),
-    bank_name: z.string(),
-    short_code: z.string(),
-    unhandled_tx_count: z.number(),
-    oldest_unhandled_at: z.string(),
-    candidate_template_exists: z.boolean(),
-  })),
-});
-export type RegexGapsResponseDTO = z.infer<typeof RegexGapsResponseSchema>;
-
-export const RegexCorrectionsResponseSchema = z.object({
-  items: z.array(z.object({
-    template_id: z.number(),
-    bank_name: z.string(),
-    description: z.string().nullable(),
-    status: z.string(),
-    match_count: z.number(),
-    correction_count: z.number(),
-    correction_rate_pct: z.number(),
-    most_corrected_field: z.string().nullable(),
-  })),
-});
-export type RegexCorrectionsResponseDTO = z.infer<typeof RegexCorrectionsResponseSchema>;
-
 export const IngestionHealthResponseSchema = z.object({
   connections: z.object({
     total: z.number(),
@@ -212,6 +91,8 @@ export const IngestionHealthResponseSchema = z.object({
     parsed: z.number(),
     non_transaction: z.number(),
     failed: z.number(),
+    unparsed: z.number(),
+    unknown_sender: z.number(),
   }),
 });
 export type IngestionHealthResponseDTO = z.infer<typeof IngestionHealthResponseSchema>;
@@ -223,8 +104,10 @@ export const IngestionTimelineResponseSchema = z.object({
     date: z.string(),
     parsed: z.number(),
     failed: z.number(),
-    regex_handled: z.number(),
-    ai_handled: z.number(),
+    unparsed: z.number(),
+    unknown_sender: z.number(),
+    auto_saved: z.number(),
+    needs_review: z.number(),
   })),
 });
 export type IngestionTimelineResponseDTO = z.infer<typeof IngestionTimelineResponseSchema>;
@@ -281,19 +164,6 @@ export const UserStatsResponseSchema = z.object({
   }),
 });
 export type UserStatsResponseDTO = z.infer<typeof UserStatsResponseSchema>;
-
-export const UserRegexStatResponseSchema = z.object({
-  user_id: z.number(),
-  email: z.string(),
-  total_transactions: z.number(),
-  handled_by_regex: z.number(),
-  handled_by_ai: z.number(),
-  regex_rate_pct: z.number(),
-  regex_rate_30d_pct: z.number(),
-  most_active_bank: z.string().nullable(),
-  unverified_count: z.number(),
-});
-export type UserRegexStatResponseDTO = z.infer<typeof UserRegexStatResponseSchema>;
 
 export const AiUsageResponseSchema = z.object({
   from: z.string(),

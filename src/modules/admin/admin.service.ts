@@ -6,22 +6,12 @@ import { calculateCostUsd } from '@/common/utils/cost-calculator';
 import { CONSTANTS } from '@/common/configuration/constants';
 import { UnAuthorizedException, ResourceNotFoundException } from '@/common/exception';
 import logger from '@/common/lib/logger';
-import ParserRuleService, { IParserRuleService, BulkReauditResult } from '@/modules/parser-rule/parser-rule.service';
-import { AuditResult } from '@/modules/parser-rule/parser-rule.interface';
-import { ParserTemplateResponseDTO } from '@/modules/parser-rule/parser-rule.dto';
 import {
   AdminOverviewResponseDTO,
-  RegexHealthResponseDTO,
-  RegexTemplateListDTO,
-  RegexTemplateQueryDTO,
-  AuditQueueResponseDTO,
-  RegexGapsResponseDTO,
-  RegexCorrectionsResponseDTO,
   IngestionHealthResponseDTO,
   IngestionTimelineResponseDTO,
   TransactionVolumeResponseDTO,
   UserStatsResponseDTO,
-  UserRegexStatResponseDTO,
   AiUsageResponseDTO,
   AdminDateRangeDTO,
 } from './admin.dto';
@@ -31,41 +21,19 @@ export interface IAdminService {
   getMe(adminId: number): Promise<{ id: number; email: string }>;
   changePassword(adminId: number, currentPassword: string, newPassword: string): Promise<void>;
   getOverview(): Promise<AdminOverviewResponseDTO>;
-  getRegexHealth(): Promise<RegexHealthResponseDTO>;
-  getRegexTemplates(query: RegexTemplateQueryDTO): Promise<RegexTemplateListDTO>;
-  getAuditQueue(): Promise<AuditQueueResponseDTO>;
-  getRegexGaps(): Promise<RegexGapsResponseDTO>;
-  getRegexCorrections(): Promise<RegexCorrectionsResponseDTO>;
   getIngestionHealth(): Promise<IngestionHealthResponseDTO>;
   getIngestionTimeline(range: AdminDateRangeDTO): Promise<IngestionTimelineResponseDTO>;
   getTransactionVolume(range: AdminDateRangeDTO): Promise<TransactionVolumeResponseDTO>;
   getUserStats(): Promise<UserStatsResponseDTO>;
-  getUserRegexStat(userId: number): Promise<UserRegexStatResponseDTO>;
   getAiUsage(range: AdminDateRangeDTO): Promise<AiUsageResponseDTO>;
   takeSnapshot(): Promise<void>;
   /**
-   * Logs a warning for any connection whose AI share has crossed the alert
-   * threshold in the last CONNECTION_HEALTH_WINDOW_HOURS - the proactive half
-   * of fintrack-backend#169's per-connection health check; getRegexHealth's
-   * by_connection field is the pull side (dashboard view), this is the push
-   * side. No dedicated ops-alerting channel (Slack/email/PagerDuty) exists in
-   * this codebase yet, so this surfaces via the application logger, which is
-   * this codebase's one universal, already-relied-on channel; wiring it to a
-   * real paging channel is a natural follow-up once one exists.
+   * Logs a warning for any connection where the parser couldn't read a large
+   * share of bank emails in the last CONNECTION_HEALTH_WINDOW_HOURS. That is
+   * the signature of a bank changing its email format. Surfaces via the
+   * application logger until a real alerting channel exists.
    */
   checkConnectionAlerts(): Promise<void>;
-  /**
-   * The admin dashboard's regex-template actions (Audit Queue's per-row
-   * "Audit", "Trigger audit", and template "Promote") previously had no
-   * admin-authenticated route to call - the real logic already existed on
-   * ParserRuleService behind regular user bearer-auth, which the admin
-   * dashboard's session token can't satisfy. These delegate straight
-   * through under the admin auth this controller already gates every other
-   * route with. See fintrack-backend#142.
-   */
-  auditTemplate(templateId: number): Promise<AuditResult>;
-  promoteTemplate(templateId: number): Promise<ParserTemplateResponseDTO>;
-  bulkReauditFailed(): Promise<BulkReauditResult>;
 }
 
 // Per-connection AI-share alerting (fintrack-backend#169): a 24h window catches
@@ -73,7 +41,7 @@ export interface IAdminService {
 // elsewhere in this file. A minimum sample size avoids alerting on noise from
 // a connection with only a couple of transactions in the window.
 const CONNECTION_HEALTH_WINDOW_HOURS = 24;
-const CONNECTION_ALERT_AI_SHARE_THRESHOLD_PCT = 70;
+const CONNECTION_ALERT_UNPARSED_THRESHOLD_PCT = 30;
 const CONNECTION_ALERT_MIN_SAMPLE_SIZE = 10;
 
 @injectable()
@@ -81,7 +49,6 @@ class AdminService implements IAdminService {
   constructor(
     @inject('IAdminRepository') private adminRepository: IAdminRepository,
     @inject('IAiUsageRepository') private aiUsageRepository: IAiUsageRepository,
-    @inject(ParserRuleService) private parserRuleService: IParserRuleService,
   ) {}
 
   async login(email: string, password: string): Promise<{ access_token: string; expires_in: string }> {
@@ -126,17 +93,15 @@ class AdminService implements IAdminService {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
-    const [txStats, templateStats, userStats, ingestionStats, todayAi, monthAi] = await Promise.all([
+    const [txStats, userStats, ingestionStats, todayAi, monthAi] = await Promise.all([
       this.adminRepository.getTransactionStats(),
-      this.adminRepository.getTemplateStats(),
       this.adminRepository.getUserStats(),
       this.adminRepository.getIngestionStats(),
       this.adminRepository.getAiTokenStats(todayStart, now),
       this.adminRepository.getAiTokenStats(ago30, now),
     ]);
 
-    const regexTotal = txStats.handledByRegex + txStats.handledByAi || 1;
-    const regex30dBase = txStats.count30d || 1;
+    const emailTx30d = txStats.autoSaved30d + txStats.needsReview30d;
 
     const todayCost = calculateCostUsd(todayAi.promptTokens, todayAi.completionTokens);
     const monthCost = calculateCostUsd(monthAi.promptTokens, monthAi.completionTokens);
@@ -147,22 +112,15 @@ class AdminService implements IAdminService {
       transactions: {
         total_count: txStats.totalCount,
         total_count_30d: txStats.count30d,
-        handled_by_regex: txStats.handledByRegex,
-        handled_by_ai: txStats.handledByAi,
-        regex_rate_pct: parseFloat(((txStats.handledByRegex / regexTotal) * 100).toFixed(2)),
-        regex_rate_30d_pct: parseFloat(((txStats.handledByRegex / regex30dBase) * 100).toFixed(2)),
         failed_ingestion_count: txStats.failedIngestion30d,
         unverified_count: txStats.unverifiedCount,
       },
-      regex_engine: {
-        total_templates: templateStats.total,
-        production: templateStats.production,
-        candidate: templateStats.candidate,
-        failed_audit: templateStats.failedAudit,
-        degrading: templateStats.degrading,
-        avg_confidence_score: parseFloat(templateStats.avgConfidence.toFixed(4)),
-        banks_with_coverage: templateStats.banksWithCoverage,
-        banks_without_coverage: templateStats.banksWithoutCoverage,
+      parser_30d: {
+        auto_saved: txStats.autoSaved30d,
+        needs_review: txStats.needsReview30d,
+        auto_save_rate_pct: emailTx30d > 0 ? parseFloat(((txStats.autoSaved30d / emailTx30d) * 100).toFixed(2)) : null,
+        emails_unparsed: ingestionStats.emailsUnparsed30d,
+        emails_unknown_sender: ingestionStats.emailsUnknownSender30d,
       },
       users: {
         total: userStats.total,
@@ -189,137 +147,19 @@ class AdminService implements IAdminService {
     };
   }
 
-  async getRegexHealth(): Promise<RegexHealthResponseDTO> {
-    const now = new Date();
-    const ago30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-
-    const [txStats, bankStats, trend, activity, connectionStats] = await Promise.all([
-      this.adminRepository.getTransactionStats(),
-      this.adminRepository.getBankRegexStats(),
-      this.adminRepository.getRegexTrend(ago30, now),
-      this.adminRepository.getTemplateActivity(ago30, now),
-      this.adminRepository.getConnectionRegexStats(CONNECTION_HEALTH_WINDOW_HOURS),
-    ]);
-
-    const regexTotal = txStats.handledByRegex + txStats.handledByAi || 1;
-    const overallRegexRatePct = parseFloat(((txStats.handledByRegex / regexTotal) * 100).toFixed(2));
-
-    const trendFormatted = trend.map((r) => {
-      const total = r.regexCount + r.aiCount || 1;
-      return {
-        date: r.date,
-        regex_count: r.regexCount,
-        ai_count: r.aiCount,
-        regex_rate_pct: parseFloat(((r.regexCount / total) * 100).toFixed(2)),
-      };
-    });
-
-    const byBank = bankStats.map((b) => {
-      const total30 = b.txCount30d || 1;
-      const regexRate = parseFloat(((b.regexCount30d / total30) * 100).toFixed(2));
-      const correctionRate = b.regexCount30d > 0
-        ? parseFloat(((b.correctionCount / b.regexCount30d) * 100).toFixed(2))
-        : 0;
-      let status: 'healthy' | 'degrading' | 'no_coverage';
-      if (b.productionTemplates === 0) {
-        status = 'no_coverage';
-      } else if (b.avgConfidence < 0.6 || correctionRate > 20) {
-        status = 'degrading';
-      } else {
-        status = 'healthy';
-      }
-      return {
-        bank_id: b.bankId,
-        bank_name: b.bankName,
-        short_code: b.shortCode,
-        production_templates: b.productionTemplates,
-        avg_confidence: parseFloat(b.avgConfidence.toFixed(4)),
-        transaction_count_30d: b.txCount30d,
-        regex_rate_pct: regexRate,
-        correction_rate_pct: correctionRate,
-        status,
-      };
-    });
-
-    const byConnection = connectionStats.map((c) => {
-      const aiSharePct = c.txCount > 0 ? parseFloat(((c.aiCount / c.txCount) * 100).toFixed(2)) : 0;
-      const alert = c.txCount >= CONNECTION_ALERT_MIN_SAMPLE_SIZE && aiSharePct > CONNECTION_ALERT_AI_SHARE_THRESHOLD_PCT;
-      return {
-        connection_id: c.connectionId,
-        gmail_address: c.gmailAddress,
-        tx_count: c.txCount,
-        regex_count: c.regexCount,
-        ai_count: c.aiCount,
-        ai_share_pct: aiSharePct,
-        alert,
-      };
-    });
-
-    return {
-      as_of: now.toISOString(),
-      overall_regex_rate_pct: overallRegexRatePct,
-      trend: trendFormatted,
-      by_bank: byBank,
-      templates_added_30d: activity.added,
-      templates_modified_30d: activity.modified,
-      templates_deprecated_30d: activity.deprecated,
-      by_connection: byConnection,
-    };
-  }
-
   async checkConnectionAlerts(): Promise<void> {
-    const stats = await this.adminRepository.getConnectionRegexStats(CONNECTION_HEALTH_WINDOW_HOURS);
+    const stats = await this.adminRepository.getConnectionParseStats(CONNECTION_HEALTH_WINDOW_HOURS);
     for (const c of stats) {
-      if (c.txCount < CONNECTION_ALERT_MIN_SAMPLE_SIZE) continue;
-      const aiSharePct = (c.aiCount / c.txCount) * 100;
-      if (aiSharePct > CONNECTION_ALERT_AI_SHARE_THRESHOLD_PCT) {
+      if (c.bankEmails < CONNECTION_ALERT_MIN_SAMPLE_SIZE) continue;
+      const unparsedPct = (c.unparsed / c.bankEmails) * 100;
+      if (unparsedPct > CONNECTION_ALERT_UNPARSED_THRESHOLD_PCT) {
         logger.warn(
-          `[AdminAlert] Connection ${c.connectionId} (${c.gmailAddress}) AI share is ${aiSharePct.toFixed(1)}% ` +
-            `over the last ${CONNECTION_HEALTH_WINDOW_HOURS}h (${c.aiCount}/${c.txCount} transactions), ` +
-            `above the ${CONNECTION_ALERT_AI_SHARE_THRESHOLD_PCT}% threshold. This is the signature of either a new/unhandled ` +
-            `bank email format or a runaway backfill.`,
+          `[AdminAlert] Connection ${c.connectionId}: the parser couldn't read ${unparsedPct.toFixed(1)}% of bank emails ` +
+            `over the last ${CONNECTION_HEALTH_WINDOW_HOURS}h (${c.unparsed}/${c.bankEmails}), above the ` +
+            `${CONNECTION_ALERT_UNPARSED_THRESHOLD_PCT}% threshold. A bank has likely changed its email format.`,
         );
       }
     }
-  }
-
-  async getRegexTemplates(query: RegexTemplateQueryDTO): Promise<RegexTemplateListDTO> {
-    const result = await this.adminRepository.getTemplateList({
-      page: query.page,
-      limit: query.limit,
-      status: query.status,
-      bankId: query.bank_id,
-      sortBy: query.sort_by,
-      sortOrder: query.sort_order,
-    });
-    return {
-      page: query.page,
-      limit: query.limit,
-      total_items: result.total,
-      pages: Math.ceil(result.total / query.limit),
-      items: result.items,
-    };
-  }
-
-  async getAuditQueue(): Promise<AuditQueueResponseDTO> {
-    const items = await this.adminRepository.getAuditQueue();
-    return {
-      total_pending: items.length,
-      items,
-    };
-  }
-
-  async getRegexGaps(): Promise<RegexGapsResponseDTO> {
-    const items = await this.adminRepository.getRegexGaps();
-    return {
-      total_banks_with_gaps: items.length,
-      items,
-    };
-  }
-
-  async getRegexCorrections(): Promise<RegexCorrectionsResponseDTO> {
-    const items = await this.adminRepository.getRegexCorrections();
-    return { items };
   }
 
   async getIngestionHealth(): Promise<IngestionHealthResponseDTO> {
@@ -348,9 +188,11 @@ class AdminService implements IAdminService {
         avg_parse_time_ms: null,
       },
       outcomes_30d: {
-        parsed: stats.emailsProcessed30d - stats.emailsFailed30d - stats.emailsNonTx30d,
+        parsed: stats.emailsParsed30d,
         non_transaction: stats.emailsNonTx30d,
         failed: stats.emailsFailed30d,
+        unparsed: stats.emailsUnparsed30d,
+        unknown_sender: stats.emailsUnknownSender30d,
       },
     };
   }
@@ -397,10 +239,6 @@ class AdminService implements IAdminService {
         users_with_tx_last_30d: s.usersWithTx30d,
       },
     };
-  }
-
-  async getUserRegexStat(userId: number): Promise<UserRegexStatResponseDTO> {
-    return this.adminRepository.getUserRegexStat(userId);
   }
 
   async getAiUsage(range: AdminDateRangeDTO): Promise<AiUsageResponseDTO> {
@@ -509,17 +347,6 @@ class AdminService implements IAdminService {
     await this.adminRepository.saveSnapshot(overview);
   }
 
-  async auditTemplate(templateId: number): Promise<AuditResult> {
-    return this.parserRuleService.auditTemplate(templateId);
-  }
-
-  async promoteTemplate(templateId: number): Promise<ParserTemplateResponseDTO> {
-    return this.parserRuleService.promoteTemplate(templateId);
-  }
-
-  async bulkReauditFailed(): Promise<BulkReauditResult> {
-    return this.parserRuleService.bulkReauditFailed();
-  }
 }
 
 export default AdminService;

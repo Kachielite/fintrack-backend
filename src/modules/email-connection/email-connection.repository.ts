@@ -44,7 +44,6 @@ export interface IEmailConnectionRepository {
    * today, resetting to 1 first if the stored counter is from an earlier day.
    * Used as a per-connection daily cost circuit breaker (fintrack-backend#166).
    */
-  incrementAiExtractionCallCount(id: number): Promise<number>;
   delete(id: number, userId: number): Promise<void>;
 }
 
@@ -170,32 +169,6 @@ class EmailConnectionRepositoryImpl implements IEmailConnectionRepository {
       .update(EmailConnectionSchema)
       .set({ backfillPending: pending, updatedAt: new Date() })
       .where(eq(EmailConnectionSchema.id, id));
-  }
-
-  async incrementAiExtractionCallCount(id: number): Promise<number> {
-    const [row] = await this.db.client
-      .select({
-        aiExtractionCallsToday: EmailConnectionSchema.aiExtractionCallsToday,
-        aiExtractionCallsResetAt: EmailConnectionSchema.aiExtractionCallsResetAt,
-      })
-      .from(EmailConnectionSchema)
-      .where(eq(EmailConnectionSchema.id, id))
-      .limit(1);
-    if (!row) return 0;
-
-    const now = new Date();
-    const isSameUtcDay =
-      row.aiExtractionCallsResetAt != null &&
-      row.aiExtractionCallsResetAt.getUTCFullYear() === now.getUTCFullYear() &&
-      row.aiExtractionCallsResetAt.getUTCMonth() === now.getUTCMonth() &&
-      row.aiExtractionCallsResetAt.getUTCDate() === now.getUTCDate();
-
-    const newCount = isSameUtcDay ? row.aiExtractionCallsToday + 1 : 1;
-    await this.db.client
-      .update(EmailConnectionSchema)
-      .set({ aiExtractionCallsToday: newCount, aiExtractionCallsResetAt: now, updatedAt: now })
-      .where(eq(EmailConnectionSchema.id, id));
-    return newCount;
   }
 
   async hasActiveBackfill(userId: number): Promise<boolean> {

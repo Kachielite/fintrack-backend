@@ -22,7 +22,6 @@ export const authPrefixes = [
   '/api/budgets',
   '/api/goals',
   '/api/insights',
-  '/api/parser-rules',
   '/api/notifications',
   '/api/iris',
   '/api/categories',

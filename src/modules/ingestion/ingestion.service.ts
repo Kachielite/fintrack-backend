@@ -5,7 +5,7 @@ import syncEventBus from '@/common/lib/sync-event-bus';
 import { IIngestionRepository } from './ingestion.repository';
 import { IEmailConnectionRepository } from '@/modules/email-connection/email-connection.repository';
 import { IBankRepository } from '@/modules/bank/bank.repository';
-import { IParserRuleService } from '@/modules/parser-rule/parser-rule.service';
+import AiAssistService, { IAiAssistService } from '@/modules/ai-assist/ai-assist.service';
 import { parseEmail } from '@/modules/email-parser';
 import { ITransactionRepository } from '@/modules/transaction/transaction.repository';
 import { IExchangeRateService } from '@/modules/exchange-rate/exchange-rate.service';
@@ -14,7 +14,6 @@ import { getRetentionMonthsForPlan } from '@/modules/user/user.constants';
 import EmailConnectionService, {
   IEmailConnectionService,
 } from '@/modules/email-connection/email-connection.service';
-import ParserRuleService from '@/modules/parser-rule/parser-rule.service';
 import NotificationService, { INotificationService } from '@/modules/notification/notification.service';
 import BudgetService, { IBudgetService } from '@/modules/budget/budget.service';
 import AccountService, { IAccountService } from '@/modules/account/account.service';
@@ -229,7 +228,7 @@ class IngestionService implements IIngestionService {
     @inject('IEmailConnectionRepository')
     private connectionRepository: IEmailConnectionRepository,
     @inject('IBankRepository') private bankRepository: IBankRepository,
-    @inject(ParserRuleService) private parserRuleService: IParserRuleService,
+    @inject(AiAssistService) private aiAssistService: IAiAssistService,
     @inject('ITransactionRepository') private transactionRepository: ITransactionRepository,
     @inject('IExchangeRateService') private exchangeRateService: IExchangeRateService,
     @inject('IUserRepository') private userRepository: IUserRepository,
@@ -1077,7 +1076,7 @@ class IngestionService implements IIngestionService {
 
     // The AI fallback only ever sees the clean merchant name, never email text.
     if (merchantIsNamed) {
-      const aiCategory = await this.parserRuleService.inferCategoryFromText(
+      const aiCategory = await this.aiAssistService.inferCategoryFromText(
         merchant,
         merchant,
         categories.map((c) => c.slug),

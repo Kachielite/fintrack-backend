@@ -32,7 +32,7 @@ function makeService(opts: { knownSender?: boolean; aiCategory?: string | null; 
       findEnabledByUser: async () => (opts.tracked ?? []).map((t, i) => ({ id: i + 1, userId: 5, enabled: true, source: 'manual', ...t })),
     },
     categoryRepository: { findActiveWithRegex: async () => [{ id: 1, slug: 'groceries', regex: 'shoprite' }] },
-    parserRuleService: {
+    aiAssistService: {
       inferCategoryFromText: async (...args: unknown[]) => { aiCalls.push(args); return opts.aiCategory ?? null; },
     },
     transactionRepository: {

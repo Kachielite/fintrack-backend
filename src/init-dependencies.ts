@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import AiAssistService from '@/modules/ai-assist/ai-assist.service';
 import express from 'express';
 import { container } from 'tsyringe';
 import cron from 'node-cron';
@@ -12,7 +13,6 @@ import { registerEmailConnectionDependencies } from '@/modules/email-connection/
 import { registerBankDependencies } from '@/modules/bank/bank.dependencies';
 import { registerTrackedSenderDependencies } from '@/modules/tracked-sender/tracked-sender.dependencies';
 import { registerAccountDependencies } from '@/modules/account/account.dependencies';
-import { registerParserRuleDependencies } from '@/modules/parser-rule/parser-rule.dependencies';
 import { registerIngestionDependencies } from '@/modules/ingestion/ingestion.dependencies';
 import { registerTransactionDependencies } from '@/modules/transaction/transaction.dependencies';
 import { registerExchangeRateDependencies } from '@/modules/exchange-rate/exchange-rate.dependencies';
@@ -30,7 +30,6 @@ import EmailConnectionController from '@/modules/email-connection/email-connecti
 import BankController from '@/modules/bank/bank.controller';
 import TrackedSenderController from '@/modules/tracked-sender/tracked-sender.controller';
 import AccountController from '@/modules/account/account.controller';
-import ParserRuleController from '@/modules/parser-rule/parser-rule.controller';
 import TransactionController from '@/modules/transaction/transaction.controller';
 import ExchangeRateController from '@/modules/exchange-rate/exchange-rate.controller';
 import BudgetController from '@/modules/budget/budget.controller';
@@ -47,6 +46,7 @@ import logger from '@/common/lib/logger';
 
 export async function configureContainer(): Promise<void> {
   container.registerSingleton<Database>(Database);
+  container.registerSingleton<AiAssistService>(AiAssistService);
   const db = container.resolve(Database);
   const migrated = await db.migrate();
   if (migrated) logger.info('Database migrations applied successfully.');
@@ -61,7 +61,6 @@ export async function configureContainer(): Promise<void> {
   await registerBankDependencies();
   await registerTrackedSenderDependencies();
   await registerAccountDependencies(); // must come after bank
-  await registerParserRuleDependencies();
   await registerNotificationDependencies(); // must come before ingestion
   await registerCategoryDependencies();
   await registerIngestionDependencies();
@@ -80,7 +79,6 @@ export async function configureContainer(): Promise<void> {
   container.resolve(BankController);
   container.resolve(TrackedSenderController);
   container.resolve(AccountController);
-  container.resolve(ParserRuleController);
   container.resolve(TransactionController);
   container.resolve(ExchangeRateController);
   container.resolve(BudgetController);

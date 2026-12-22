@@ -8,16 +8,16 @@ interface ConnectionStat {
   connectionId: number;
   userId: number;
   gmailAddress: string;
-  txCount: number;
-  regexCount: number;
-  aiCount: number;
+  bankEmails: number;
+  parsed: number;
+  unparsed: number;
 }
 
 function makeService(stats: ConnectionStat[]) {
   const warnCalls: string[] = [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const adminRepository: any = {
-    getConnectionRegexStats: async () => stats,
+    getConnectionParseStats: async () => stats,
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const service = new AdminService(adminRepository, {} as any);
@@ -42,9 +42,9 @@ function makeService(stats: ConnectionStat[]) {
 }
 
 describe('checkConnectionAlerts', () => {
-  test('warns when AI share exceeds the threshold with enough samples', async () => {
+  test('warns when the parser misses too many bank emails, with enough samples', async () => {
     const { service, warnCalls, restore } = makeService([
-      { connectionId: 1, userId: 1, gmailAddress: 'a@example.com', txCount: 11, regexCount: 2, aiCount: 9 },
+      { connectionId: 1, userId: 1, gmailAddress: 'x@example.com', bankEmails: 11, parsed: 2, unparsed: 9 },
     ]);
     try {
       await service.checkConnectionAlerts();
@@ -56,9 +56,9 @@ describe('checkConnectionAlerts', () => {
     }
   });
 
-  test('does not warn when AI share is under the threshold', async () => {
+  test('does not warn when the unparsed share is under the threshold', async () => {
     const { service, warnCalls, restore } = makeService([
-      { connectionId: 1, userId: 1, gmailAddress: 'a@example.com', txCount: 10, regexCount: 8, aiCount: 2 },
+      { connectionId: 1, userId: 1, gmailAddress: 'x@example.com', bankEmails: 10, parsed: 8, unparsed: 2 },
     ]);
     try {
       await service.checkConnectionAlerts();
@@ -68,10 +68,10 @@ describe('checkConnectionAlerts', () => {
     }
   });
 
-  test('does not warn on a small sample even at 100% AI share', async () => {
+  test('does not warn on a small sample even at 100% unparsed', async () => {
     // Below CONNECTION_ALERT_MIN_SAMPLE_SIZE - noise, not a real signal.
     const { service, warnCalls, restore } = makeService([
-      { connectionId: 1, userId: 1, gmailAddress: 'a@example.com', txCount: 3, regexCount: 0, aiCount: 3 },
+      { connectionId: 1, userId: 1, gmailAddress: 'x@example.com', bankEmails: 3, parsed: 0, unparsed: 3 },
     ]);
     try {
       await service.checkConnectionAlerts();
@@ -83,9 +83,9 @@ describe('checkConnectionAlerts', () => {
 
   test('warns independently for each connection over the threshold', async () => {
     const { service, warnCalls, restore } = makeService([
-      { connectionId: 1, userId: 1, gmailAddress: 'a@example.com', txCount: 20, regexCount: 1, aiCount: 19 },
-      { connectionId: 2, userId: 2, gmailAddress: 'b@example.com', txCount: 20, regexCount: 15, aiCount: 5 },
-      { connectionId: 3, userId: 3, gmailAddress: 'c@example.com', txCount: 15, regexCount: 0, aiCount: 15 },
+      { connectionId: 1, userId: 1, gmailAddress: 'x@example.com', bankEmails: 20, parsed: 1, unparsed: 19 },
+      { connectionId: 2, userId: 2, gmailAddress: 'x@example.com', bankEmails: 20, parsed: 15, unparsed: 5 },
+      { connectionId: 3, userId: 3, gmailAddress: 'x@example.com', bankEmails: 15, parsed: 0, unparsed: 15 },
     ]);
     try {
       await service.checkConnectionAlerts();

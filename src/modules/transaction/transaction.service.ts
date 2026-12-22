@@ -12,8 +12,7 @@ import { PDFParse } from 'pdf-parse';
 import ExcelJS from 'exceljs';
 import * as mammoth from 'mammoth';
 import { TransactionStatusEnum, TransactionTypeEnum, CategoryEnum } from './transaction.enum';
-import { IParserRuleService, ExtractedStatementTransaction, CsvColumnMapping } from '@/modules/parser-rule/parser-rule.service';
-import ParserRuleService from '@/modules/parser-rule/parser-rule.service';
+import AiAssistService, { IAiAssistService, ExtractedStatementTransaction, CsvColumnMapping } from '@/modules/ai-assist/ai-assist.service';
 import { ITransferLinkRepository } from '@/modules/account/transfer-link.repository';
 import { IPagination } from '@/common/types/interface';
 import { BadRequestException, InternalServerException, ResourceNotFoundException } from '@/common/exception';
@@ -135,7 +134,7 @@ export interface ITransactionService {
 class TransactionService implements ITransactionService {
   constructor(
     @inject('ITransactionRepository') private transactionRepository: ITransactionRepository,
-    @inject(ParserRuleService) private parserRuleService: IParserRuleService,
+    @inject(AiAssistService) private aiAssistService: IAiAssistService,
     @inject('IUserRepository') private userRepository: IUserRepository,
     @inject('ITransferLinkRepository') private transferLinkRepository: ITransferLinkRepository,
     @inject('IExchangeRateService') private exchangeRateService: IExchangeRateService,
@@ -568,14 +567,6 @@ class TransactionService implements ITransactionService {
       if (data.amount !== undefined) updateData.amount = data.amount;
 
       const updated = await this.transactionRepository.update(id, userId, updateData);
-
-      if (transaction.parserTemplateId) {
-        setImmediate(() => {
-          this.parserRuleService.recordFailure(transaction.parserTemplateId!).catch((err) => {
-            logger.error(`Failed to record failure for template ${transaction.parserTemplateId} - ${err}`);
-          });
-        });
-      }
 
       return updated;
     } catch (error) {
@@ -1016,7 +1007,7 @@ class TransactionService implements ITransactionService {
         }
 
         const headers = Object.keys(records[0]);
-        const mapping = await this.parserRuleService.detectCsvMapping(headers, records.slice(0, 5));
+        const mapping = await this.aiAssistService.detectCsvMapping(headers, records.slice(0, 5));
         if (!mapping) {
           throw new BadRequestException(
             "Could not figure out this file's format — make sure it has columns for date, description, and amount.",
@@ -1076,7 +1067,7 @@ class TransactionService implements ITransactionService {
 
       if (aiCategoryCalls < AI_CATEGORY_CALL_CAP) {
         aiCategoryCalls++;
-        const inferred = await this.parserRuleService.inferCategoryFromText(merchant, merchant, categorySlugs);
+        const inferred = await this.aiAssistService.inferCategoryFromText(merchant, merchant, categorySlugs);
         if (inferred) {
           categoryCache.set(key, inferred);
           return inferred;
@@ -1176,7 +1167,7 @@ class TransactionService implements ITransactionService {
       }
     } else {
       const { text, bankId, defaultCurrency, defaultBankId } = prepared;
-      const extracted: ExtractedStatementTransaction[] | null = await this.parserRuleService.extractTransactionsFromDocument(
+      const extracted: ExtractedStatementTransaction[] | null = await this.aiAssistService.extractTransactionsFromDocument(
         text,
         defaultCurrency ?? user.refCurrency,
       );

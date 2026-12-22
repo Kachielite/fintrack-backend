@@ -28,8 +28,6 @@ import { revokeGoogleGrant } from './google-revoke';
 import { isGmailPushEnabled } from './gmail-push';
 import { HttpError } from '@/common/exception/http-error';
 import NotificationService, { INotificationService } from '@/modules/notification/notification.service';
-import { ITrackedSenderRepository } from '@/modules/tracked-sender/tracked-sender.repository';
-import { normalizeSender } from '@/modules/tracked-sender/tracked-sender.matching';
 
 // Read-only: Vela can read messages but can't change, send or delete anything,
 // or touch the user's labels and filters.
@@ -53,7 +51,6 @@ export interface IEmailConnectionService {
   deleteConnectionData(id: number, userId: number): Promise<IGeneralResponse<null>>;
   deleteConnection(id: number, userId: number): Promise<IGeneralResponse<null>>;
   getOAuth2Client(connection: IEmailConnection): Promise<any>;
-  trackSenderAndResync(userId: number, senderEmail: string, bankId?: number | null): Promise<void>;
   migrateLegacyConnections(): Promise<number>;
   startWatch(connection: IEmailConnection): Promise<void>;
   renewWatches(): Promise<number>;
@@ -77,8 +74,6 @@ class EmailConnectionService implements IEmailConnectionService {
     private userRepository: IUserRepository,
     @inject(NotificationService)
     private notificationService: INotificationService,
-    @inject('ITrackedSenderRepository')
-    private trackedSenderRepository: ITrackedSenderRepository,
   ) {}
 
   getAuthUrl(userId: number): string {
@@ -293,23 +288,6 @@ class EmailConnectionService implements IEmailConnectionService {
       if (error instanceof ResourceNotFoundException) throw error;
       logger.error(`Error deleting connection ${id} - ${error}`);
       throw new InternalServerException('Failed to delete email connection');
-    }
-  }
-
-  /**
-   * Starts tracking a sender for this user (used by the older report-sender
-   * endpoint) and syncs its history. Nothing in the user's Gmail is changed.
-   */
-  async trackSenderAndResync(userId: number, senderEmail: string, bankId: number | null = null): Promise<void> {
-    const sender = normalizeSender(senderEmail);
-    if (!sender) return;
-    await this.trackedSenderRepository.upsert({ userId, bankId, sender, source: 'manual' });
-    const connections = await this.connectionRepository.findAllByUser(userId);
-    const { container } = require('tsyringe');
-    const IngestionService = require('@/modules/ingestion/ingestion.service').default;
-    const ingestionService = container.resolve(IngestionService);
-    for (const c of connections.filter((c) => c.status === ConnectionStatusEnum.ACTIVE)) {
-      await ingestionService.enqueuePoll(c.id, 'manual', { delayMs: 5000, dedupeId: `senders-changed-${c.id}` });
     }
   }
 

@@ -14,7 +14,6 @@ export const TransactionSchema = pgTable('transactions', {
   }),
   bankId: integer('bank_id').references(() => BankSchema.id, { onDelete: 'set null' }),
   accountId: integer('account_id').references(() => AccountSchema.id, { onDelete: 'set null' }),
-  parserTemplateId: integer('parser_template_id'),
   gmailMessageId: text('gmail_message_id'),
   merchant: text('merchant').notNull(),
   category: text('category').notNull(),

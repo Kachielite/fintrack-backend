@@ -18,7 +18,6 @@ function makeTransaction(overrides: Partial<ITransaction> & { userId: number; ac
     id: nextTxnId++,
     emailConnectionId: null,
     bankId: 1,
-    parserTemplateId: null,
     gmailMessageId: null,
     merchant: 'Test Merchant',
     category: CategoryEnum.UNCATEGORIZED,

@@ -4,7 +4,8 @@ import { IBank } from './bank.interface';
 import { BankResponseDTO } from './bank.dto';
 import { InternalServerException, ResourceNotFoundException } from '@/common/exception';
 import logger from '@/common/lib/logger';
-import EmailConnectionService, { IEmailConnectionService } from '@/modules/email-connection/email-connection.service';
+import TrackedSenderService from '@/modules/tracked-sender/tracked-sender.service';
+import { HttpError } from '@/common/exception/http-error';
 
 export interface IBankService {
   listBanks(): Promise<BankResponseDTO[]>;
@@ -16,7 +17,7 @@ export interface IBankService {
 class BankService implements IBankService {
   constructor(
     @inject('IBankRepository') private bankRepository: IBankRepository,
-    @inject(EmailConnectionService) private emailConnectionService: IEmailConnectionService,
+    @inject(TrackedSenderService) private trackedSenderService: TrackedSenderService,
   ) {}
 
   async listBanks(): Promise<BankResponseDTO[]> {
@@ -43,6 +44,12 @@ class BankService implements IBankService {
     }
   }
 
+  /**
+   * "This email is from my bank": starts tracking the sender for THIS user
+   * only, linked to a known bank when we can tell which. Never edits the
+   * shared bank list, so one user can't attach an address to everyone's bank
+   * or create banks. Kept for the current app; tracked senders replace it.
+   */
   async reportSender(userId: number, senderEmail: string, bankName?: string): Promise<{ matched: boolean; bankName: string | null }> {
     try {
       const normalized = senderEmail.toLowerCase().trim();
@@ -50,49 +57,28 @@ class BankService implements IBankService {
       // 1. Exact / domain match against known banks
       const match = await this.bankRepository.findBySenderEmail(normalized);
       if (match) {
-        await this.bankRepository.upsertByShortCode({
-          name: match.bank.name,
-          shortCode: match.bank.shortCode,
-          senderEmail: normalized,
-        });
-        logger.info(`[Bank] reportSender: matched "${match.bank.name}" for ${normalized}`);
-        this.emailConnectionService.trackSenderAndResync(userId, normalized, match.bank.id).catch((err) => {
-          logger.error(`[Bank] trackSenderAndResync failed for user ${userId}: ${err}`);
-        });
+        await this.trackedSenderService.addSender(userId, { sender: normalized, bank_id: match.bank.id });
+        logger.info(`[Bank] reportSender: tracking sender for user ${userId}, matched "${match.bank.name}"`);
         return { matched: true, bankName: match.bank.name };
       }
 
-      if (!bankName) {
-        this.emailConnectionService.trackSenderAndResync(userId, normalized).catch((err) => {
-          logger.error(`[Bank] trackSenderAndResync failed for user ${userId}: ${err}`);
-        });
-        return { matched: false, bankName: null };
+      // 2. Name match among existing banks, when the user said which bank it is
+      let named: IBank | undefined;
+      if (bankName) {
+        const query = bankName.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+        if (query) {
+          named = (await this.bankRepository.findAll()).find((b) => {
+            const name = b.name.toLowerCase().replace(/[^a-z0-9\s]/g, '');
+            return name.includes(query) || query.includes(name);
+          });
+        }
       }
 
-      // 2. Fuzzy name match among existing banks
-      const banks = await this.bankRepository.findAll();
-      const query = bankName.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-      const fuzzyMatch = banks.find((b) => {
-        const name = b.name.toLowerCase().replace(/[^a-z0-9\s]/g, '');
-        return name.includes(query) || query.includes(name);
-      });
-
-      const target = fuzzyMatch ?? {
-        name: bankName.trim(),
-        shortCode: bankName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20),
-      };
-
-      const bank = await this.bankRepository.upsertByShortCode({
-        name: target.name,
-        shortCode: target.shortCode,
-        senderEmail: normalized,
-      });
-      logger.info(`[Bank] reportSender: registered "${bank.name}" (${bank.shortCode}) for ${normalized}`);
-      this.emailConnectionService.trackSenderAndResync(userId, normalized, bank.id).catch((err) => {
-        logger.error(`[Bank] trackSenderAndResync failed for user ${userId}: ${err}`);
-      });
-      return { matched: false, bankName: bank.name };
+      await this.trackedSenderService.addSender(userId, { sender: normalized, bank_id: named?.id });
+      logger.info(`[Bank] reportSender: tracking sender for user ${userId}${named ? `, linked to "${named.name}"` : ''}`);
+      return { matched: false, bankName: named?.name ?? null };
     } catch (error) {
+      if (error instanceof HttpError) throw error;
       logger.error(`[Bank] reportSender error - ${error}`);
       throw new InternalServerException('Failed to report bank sender');
     }
