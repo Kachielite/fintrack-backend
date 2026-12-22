@@ -56,8 +56,8 @@ class EmailConnectionController extends BaseController {
    * /email-connections/google/callback:
    *   post:
    *     tags: [Email Connections]
-   *     summary: Exchange OAuth code for tokens. Automatically creates the Bank Transactions label and filter in the user's Gmail. Triggers async backfill of existing matching emails.
-   *     description: Uses the gmail.modify scope to read emails, create labels, create filters, and apply labels to messages. Does not allow sending emails or permanent deletion.
+   *     summary: Exchange the OAuth code for read-only Gmail tokens. Nothing is created or changed in the user's Gmail. Rejects with code GMAIL_READONLY_NOT_GRANTED if read access was unticked.
+   *     description: Uses the read-only gmail.readonly scope. Vela reads only emails from the user's tracked bank senders and changes nothing in their Gmail.
    *     security:
    *       - bearerAuth: []
    *     requestBody:
@@ -76,7 +76,7 @@ class EmailConnectionController extends BaseController {
    *                 example: 'https://app.fintrack.io/callback'
    *     responses:
    *       '201':
-   *         description: Connection created with Bank Transactions label and filter set up automatically
+   *         description: Connection created (read-only)
    *         content:
    *           application/json:
    *             schema:

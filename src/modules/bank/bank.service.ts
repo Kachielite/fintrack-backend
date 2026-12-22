@@ -56,15 +56,15 @@ class BankService implements IBankService {
           senderEmail: normalized,
         });
         logger.info(`[Bank] reportSender: matched "${match.bank.name}" for ${normalized}`);
-        this.emailConnectionService.addSenderFilterAndResync(userId, normalized).catch((err) => {
-          logger.error(`[Bank] addSenderFilterAndResync failed for user ${userId}: ${err}`);
+        this.emailConnectionService.trackSenderAndResync(userId, normalized, match.bank.id).catch((err) => {
+          logger.error(`[Bank] trackSenderAndResync failed for user ${userId}: ${err}`);
         });
         return { matched: true, bankName: match.bank.name };
       }
 
       if (!bankName) {
-        this.emailConnectionService.addSenderFilterAndResync(userId, normalized).catch((err) => {
-          logger.error(`[Bank] addSenderFilterAndResync failed for user ${userId}: ${err}`);
+        this.emailConnectionService.trackSenderAndResync(userId, normalized).catch((err) => {
+          logger.error(`[Bank] trackSenderAndResync failed for user ${userId}: ${err}`);
         });
         return { matched: false, bankName: null };
       }
@@ -88,8 +88,8 @@ class BankService implements IBankService {
         senderEmail: normalized,
       });
       logger.info(`[Bank] reportSender: registered "${bank.name}" (${bank.shortCode}) for ${normalized}`);
-      this.emailConnectionService.addSenderFilterAndResync(userId, normalized).catch((err) => {
-        logger.error(`[Bank] addSenderFilterAndResync failed for user ${userId}: ${err}`);
+      this.emailConnectionService.trackSenderAndResync(userId, normalized, bank.id).catch((err) => {
+        logger.error(`[Bank] trackSenderAndResync failed for user ${userId}: ${err}`);
       });
       return { matched: false, bankName: bank.name };
     } catch (error) {
