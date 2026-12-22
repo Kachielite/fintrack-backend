@@ -20,8 +20,8 @@ class FakeAdminRepository implements Partial<IAdminRepository> {
     return {
       totalCount: 0,
       count30d: 100,
-      handledByRegex: 0,
-      handledByAi: 0,
+      autoSaved30d: 0,
+      needsReview30d: 0,
       failedIngestion30d: 0,
       unverifiedCount: 0,
     };
@@ -30,7 +30,7 @@ class FakeAdminRepository implements Partial<IAdminRepository> {
 
 function makeService(repo: FakeAdminRepository) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new AdminService(repo as any, {} as IAiUsageRepository, {} as any);
+  return new AdminService(repo as any, {} as IAiUsageRepository);
 }
 
 describe('getAiUsage per-model cost aggregation (fintrack-backend#141)', () => {

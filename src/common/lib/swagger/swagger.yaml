@@ -320,65 +320,6 @@ components:
           type: string
           example: 'https://accounts.google.com/o/oauth2/auth?client_id=...'
 
-    # ── Parser Rules ──────────────────────────────────────────────────────────
-    ParserRule:
-      type: object
-      properties:
-        id:
-          type: integer
-          example: 5
-        fieldName:
-          type: string
-          example: amount
-        regexPattern:
-          type: string
-          example: 'NGN([\d,]+\.\d{2})'
-        captureGroup:
-          type: integer
-          example: 1
-        transformType:
-          type: string
-          nullable: true
-          example: parse_amount
-
-    ParserTemplate:
-      type: object
-      properties:
-        id:
-          type: integer
-          example: 1
-        bankId:
-          type: integer
-          example: 1
-        name:
-          type: string
-          example: Access Bank Debit Alert
-        status:
-          type: string
-          example: production
-        rules:
-          type: array
-          items:
-            $ref: '#/components/schemas/ParserRule'
-
-    AuditResult:
-      type: object
-      properties:
-        passed:
-          type: boolean
-          example: true
-        issues:
-          type: array
-          items:
-            type: string
-          example: []
-        suggestions:
-          type: array
-          items:
-            type: string
-          example:
-            - 'Consider adding a fallback pattern for amounts without decimal points'
-
     # ── Transaction ───────────────────────────────────────────────────────────
     Transaction:
       type: object
@@ -413,7 +354,14 @@ components:
           example: '2026-05-01T14:30:00.000Z'
         status:
           type: string
-          example: verified
+          enum: [verified, unverified, review, corrected]
+          example: review
+        reviewReasons:
+          type: array
+          nullable: true
+          description: Why the parser flagged this for the user to check (set when status is review)
+          items: { type: string }
+          example: ['currency_guessed']
         bankId:
           type: integer
           nullable: true
@@ -881,23 +829,17 @@ components:
               properties:
                 total_count: { type: integer, example: 12540 }
                 total_count_30d: { type: integer, example: 340 }
-                handled_by_regex: { type: integer, example: 10200 }
-                handled_by_ai: { type: integer, example: 2340 }
-                regex_rate_pct: { type: number, example: 81.34 }
-                regex_rate_30d_pct: { type: number, example: 84.12 }
                 failed_ingestion_count: { type: integer, example: 7 }
                 unverified_count: { type: integer, example: 42 }
-            regex_engine:
+            parser_30d:
               type: object
+              description: Email transactions from the rule parser in the last 30 days
               properties:
-                total_templates: { type: integer, example: 28 }
-                production: { type: integer, example: 22 }
-                candidate: { type: integer, example: 4 }
-                failed_audit: { type: integer, example: 2 }
-                degrading: { type: integer, example: 1 }
-                avg_confidence_score: { type: number, example: 0.8912 }
-                banks_with_coverage: { type: integer, example: 8 }
-                banks_without_coverage: { type: integer, example: 2 }
+                auto_saved: { type: integer, example: 290 }
+                needs_review: { type: integer, example: 24 }
+                auto_save_rate_pct: { type: number, nullable: true, example: 92.36 }
+                emails_unparsed: { type: integer, example: 6 }
+                emails_unknown_sender: { type: integer, example: 41 }
             users:
               type: object
               properties:
@@ -923,147 +865,6 @@ components:
                 estimated_cost_30d_usd: { type: number, example: 1.27 }
                 total_tokens_30d: { type: integer, example: 508000 }
                 cost_per_transaction_30d: { type: number, example: 0.000374 }
-
-    # ── Admin Regex ───────────────────────────────────────────────────────────
-    AdminRegexHealth:
-      type: object
-      properties:
-        success: { type: boolean, example: true }
-        data:
-          type: object
-          properties:
-            as_of: { type: string, format: date-time, example: '2026-05-09T20:00:00.000Z' }
-            overall_regex_rate_pct: { type: number, example: 81.34 }
-            trend:
-              type: array
-              items:
-                type: object
-                properties:
-                  date: { type: string, example: '2026-05-09' }
-                  regex_count: { type: integer, example: 112 }
-                  ai_count: { type: integer, example: 21 }
-                  regex_rate_pct: { type: number, example: 84.21 }
-            by_bank:
-              type: array
-              items:
-                type: object
-                properties:
-                  bank_id: { type: integer, example: 1 }
-                  bank_name: { type: string, example: GTBank }
-                  short_code: { type: string, example: gtbank }
-                  production_templates: { type: integer, example: 3 }
-                  avg_confidence: { type: number, example: 0.91 }
-                  transaction_count_30d: { type: integer, example: 280 }
-                  regex_rate_pct: { type: number, example: 92.5 }
-                  correction_rate_pct: { type: number, example: 2.1 }
-                  status: { type: string, enum: [healthy, degrading, no_coverage], example: healthy }
-            templates_added_30d: { type: integer, example: 2 }
-            templates_modified_30d: { type: integer, example: 5 }
-            templates_deprecated_30d: { type: integer, example: 0 }
-            by_connection:
-              type: array
-              items:
-                type: object
-                properties:
-                  connection_id: { type: integer, example: 12 }
-                  gmail_address: { type: string, example: user@gmail.com }
-                  tx_count: { type: integer, example: 45 }
-                  regex_count: { type: integer, example: 40 }
-                  ai_count: { type: integer, example: 5 }
-                  ai_share_pct: { type: number, example: 11.1 }
-                  alert: { type: boolean, example: false }
-
-    AdminRegexTemplateList:
-      type: object
-      properties:
-        success: { type: boolean, example: true }
-        data:
-          type: object
-          properties:
-            page: { type: integer, example: 1 }
-            limit: { type: integer, example: 25 }
-            total_items: { type: integer, example: 28 }
-            pages: { type: integer, example: 2 }
-            items:
-              type: array
-              items:
-                type: object
-                properties:
-                  id: { type: integer, example: 4 }
-                  bank_name: { type: string, example: GTBank }
-                  version: { type: integer, example: 3 }
-                  description: { type: string, nullable: true, example: 'GTBank debit alert v3' }
-                  status: { type: string, example: production }
-                  confidence_score: { type: number, example: 0.92 }
-                  match_count: { type: integer, example: 3410 }
-                  fail_count: { type: integer, example: 28 }
-                  correction_count: { type: integer, example: 14 }
-                  created_by: { type: string, example: ai }
-                  audit_passed_at: { type: string, nullable: true, example: '2026-02-01T09:00:00.000Z' }
-                  promoted_at: { type: string, nullable: true, example: '2026-02-02T10:00:00.000Z' }
-                  last_failed_at: { type: string, nullable: true, example: null }
-                  created_at: { type: string, example: '2026-01-28T14:00:00.000Z' }
-
-    AdminAuditQueue:
-      type: object
-      properties:
-        success: { type: boolean, example: true }
-        data:
-          type: object
-          properties:
-            total_pending: { type: integer, example: 3 }
-            items:
-              type: array
-              items:
-                type: object
-                properties:
-                  template_id: { type: integer, example: 17 }
-                  bank_name: { type: string, example: 'Kuda Bank' }
-                  version: { type: integer, example: 1 }
-                  created_at: { type: string, format: date-time, example: '2026-05-08T11:00:00.000Z' }
-                  hours_waiting: { type: number, example: 33.5 }
-                  triggered_by_tx_id: { type: integer, nullable: true, example: 9821 }
-
-    AdminRegexGaps:
-      type: object
-      properties:
-        success: { type: boolean, example: true }
-        data:
-          type: object
-          properties:
-            total_banks_with_gaps: { type: integer, example: 2 }
-            items:
-              type: array
-              items:
-                type: object
-                properties:
-                  bank_id: { type: integer, example: 5 }
-                  bank_name: { type: string, example: Moniepoint }
-                  short_code: { type: string, example: moniepoint }
-                  unhandled_tx_count: { type: integer, example: 47 }
-                  oldest_unhandled_at: { type: string, example: '2026-04-15' }
-                  candidate_template_exists: { type: boolean, example: false }
-
-    AdminRegexCorrections:
-      type: object
-      properties:
-        success: { type: boolean, example: true }
-        data:
-          type: object
-          properties:
-            items:
-              type: array
-              items:
-                type: object
-                properties:
-                  template_id: { type: integer, example: 4 }
-                  bank_name: { type: string, example: GTBank }
-                  description: { type: string, nullable: true, example: 'GTBank debit alert v3' }
-                  status: { type: string, example: production }
-                  match_count: { type: integer, example: 3410 }
-                  correction_count: { type: integer, example: 14 }
-                  correction_rate_pct: { type: number, example: 0.41 }
-                  most_corrected_field: { type: string, nullable: true, example: merchant }
 
     # ── Admin Ingestion ───────────────────────────────────────────────────────
     AdminIngestionHealth:
@@ -1102,6 +903,8 @@ components:
                 parsed: { type: integer, example: 3793 }
                 non_transaction: { type: integer, example: 410 }
                 failed: { type: integer, example: 27 }
+                unparsed: { type: integer, example: 6 }
+                unknown_sender: { type: integer, example: 41 }
 
     AdminIngestionTimeline:
       type: object
@@ -1120,8 +923,10 @@ components:
                   date: { type: string, example: '2026-05-09' }
                   parsed: { type: integer, example: 143 }
                   failed: { type: integer, example: 1 }
-                  regex_handled: { type: integer, example: 121 }
-                  ai_handled: { type: integer, example: 21 }
+                  unparsed: { type: integer, example: 1 }
+                  unknown_sender: { type: integer, example: 3 }
+                  auto_saved: { type: integer, example: 131 }
+                  needs_review: { type: integer, example: 11 }
 
     # ── Admin Transactions ────────────────────────────────────────────────────
     AdminTransactionVolume:
@@ -1198,23 +1003,6 @@ components:
               properties:
                 users_with_tx_last_7d: { type: integer, example: 187 }
                 users_with_tx_last_30d: { type: integer, example: 312 }
-
-    AdminUserRegexStat:
-      type: object
-      properties:
-        success: { type: boolean, example: true }
-        data:
-          type: object
-          properties:
-            user_id: { type: integer, example: 42 }
-            email: { type: string, example: 'user@example.com' }
-            total_transactions: { type: integer, example: 284 }
-            handled_by_regex: { type: integer, example: 240 }
-            handled_by_ai: { type: integer, example: 44 }
-            regex_rate_pct: { type: number, example: 84.51 }
-            regex_rate_30d_pct: { type: number, example: 88.0 }
-            most_active_bank: { type: string, nullable: true, example: GTBank }
-            unverified_count: { type: integer, example: 3 }
 
     # ── Admin AI ──────────────────────────────────────────────────────────────
     AdminAiUsage:

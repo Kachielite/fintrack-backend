@@ -1,10 +1,11 @@
 import { inject, injectable } from 'tsyringe';
-import { and, count, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, lt, sql } from 'drizzle-orm';
 import Database from '@/common/lib/database';
 import { ProcessedEmailSchema } from './ingestion.schema';
 import { EmailConnectionSchema } from '@/modules/email-connection/email-connection.schema';
 import { TransactionSchema } from '@/modules/transaction/transaction.schema';
 import { IProcessedEmail, ICreateProcessedEmail, IConnectionStats } from './ingestion.interface';
+import { TransactionStatusEnum } from '@/modules/transaction/transaction.enum';
 
 // A retryable failure (e.g. rate-limited) stays retryable across poll cycles up to
 // this many attempts, after which it's treated as terminal like any other
@@ -147,67 +148,39 @@ class IngestionRepositoryImpl implements IIngestionRepository {
   }
 
   async getConnectionStats(connectionId: number): Promise<IConnectionStats> {
-    const [scanned] = await this.db.client
-      .select({ total: count() })
+    const [emails] = await this.db.client
+      .select({
+        scanned: count(),
+        parsed: sql<number>`count(*) filter (where ${ProcessedEmailSchema.outcome} = 'parsed')`,
+        nonTx: sql<number>`count(*) filter (where ${ProcessedEmailSchema.outcome} = 'non_transaction')`,
+        failed: sql<number>`count(*) filter (where ${ProcessedEmailSchema.outcome} = 'failed')`,
+        unparsed: sql<number>`count(*) filter (where ${ProcessedEmailSchema.outcome} = 'unparsed')`,
+        unknownSender: sql<number>`count(*) filter (where ${ProcessedEmailSchema.outcome} = 'unknown_sender')`,
+      })
       .from(ProcessedEmailSchema)
       .where(eq(ProcessedEmailSchema.emailConnectionId, connectionId));
 
-    const [extracted] = await this.db.client
-      .select({ total: count() })
-      .from(ProcessedEmailSchema)
-      .where(
-        and(
-          eq(ProcessedEmailSchema.emailConnectionId, connectionId),
-          eq(ProcessedEmailSchema.outcome, 'parsed'),
-        ),
-      );
-
-    const [nonTx] = await this.db.client
-      .select({ total: count() })
-      .from(ProcessedEmailSchema)
-      .where(
-        and(
-          eq(ProcessedEmailSchema.emailConnectionId, connectionId),
-          eq(ProcessedEmailSchema.outcome, 'non_transaction'),
-        ),
-      );
-
-    const [failed] = await this.db.client
-      .select({ total: count() })
-      .from(ProcessedEmailSchema)
-      .where(
-        and(
-          eq(ProcessedEmailSchema.emailConnectionId, connectionId),
-          eq(ProcessedEmailSchema.outcome, 'failed'),
-        ),
-      );
-
-    // Regex = transaction was created via a parser template (parserTemplateId set)
-    const [byRegex] = await this.db.client
+    const [review] = await this.db.client
       .select({ total: count() })
       .from(TransactionSchema)
       .where(
         and(
           eq(TransactionSchema.emailConnectionId, connectionId),
-          isNotNull(TransactionSchema.parserTemplateId),
+          eq(TransactionSchema.status, TransactionStatusEnum.REVIEW),
         ),
       );
 
-    const [byAi] = await this.db.client
-      .select({ total: count() })
-      .from(TransactionSchema)
-      .where(eq(TransactionSchema.emailConnectionId, connectionId));
-
-    const totalTx = Number(byAi?.total ?? 0);
-    const regexCount = Number(byRegex?.total ?? 0);
-
+    const extracted = Number(emails?.parsed ?? 0);
     return {
-      emailsScanned: Number(scanned?.total ?? 0),
-      transactionsExtracted: Number(extracted?.total ?? 0),
-      nonTransactions: Number(nonTx?.total ?? 0),
-      failed: Number(failed?.total ?? 0),
-      byRegex: regexCount,
-      byAi: totalTx - regexCount,
+      emailsScanned: Number(emails?.scanned ?? 0),
+      transactionsExtracted: extracted,
+      nonTransactions: Number(emails?.nonTx ?? 0),
+      failed: Number(emails?.failed ?? 0),
+      unparsed: Number(emails?.unparsed ?? 0),
+      unknownSender: Number(emails?.unknownSender ?? 0),
+      needsReview: Number(review?.total ?? 0),
+      byRegex: extracted,
+      byAi: 0,
     };
   }
 
