@@ -564,7 +564,28 @@ class TransactionService implements ITransactionService {
       if (data.merchant) updateData.merchant = data.merchant;
       if (data.category) updateData.category = data.category;
       if (data.transaction_type) updateData.transactionType = data.transaction_type;
-      if (data.amount !== undefined) updateData.amount = data.amount;
+
+      // `amount` is stored signed (negative for money out) while `refAmount` is the
+      // unsigned value converted into the user's reference currency, which is what
+      // every total, chart and budget sums. Editing the amount (or flipping the
+      // direction) must keep both in step, exactly as createManualTransaction sets
+      // them, or the edit shows on the row but never reaches the totals.
+      const newType = data.transaction_type ?? (transaction.transactionType as TransactionTypeEnum);
+      const amountAbs = data.amount !== undefined ? Math.abs(data.amount) : Math.abs(transaction.amount);
+      if (data.amount !== undefined || data.transaction_type) {
+        updateData.amount = newType === TransactionTypeEnum.DEBIT ? -amountAbs : amountAbs;
+      }
+      if (data.amount !== undefined) {
+        const user = await this.userRepository.findById(userId);
+        if (!user) throw new ResourceNotFoundException('User not found');
+        const [refAmount, exchangeRateUsed] = await Promise.all([
+          this.exchangeRateService.convert(amountAbs, transaction.currency, user.refCurrency),
+          this.exchangeRateService.getRate(transaction.currency, user.refCurrency),
+        ]);
+        updateData.refAmount = refAmount;
+        updateData.refCurrency = user.refCurrency;
+        updateData.exchangeRateUsed = exchangeRateUsed;
+      }
 
       const updated = await this.transactionRepository.update(id, userId, updateData);
 

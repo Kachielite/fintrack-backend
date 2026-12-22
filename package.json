@@ -36,7 +36,8 @@
     "test:gmail-readonly": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-readonly.test.ts",
     "test:gmail-push": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/gmail-push.test.ts",
     "test:report-sender": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/report-sender.test.ts",
-    "test:auth-prefixes": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/auth-prefixes.test.ts"
+    "test:auth-prefixes": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/auth-prefixes.test.ts",
+    "test:transaction-correct-amount": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/transaction-correct-amount.test.ts"
   },
   "keywords": [],
   "author": "",

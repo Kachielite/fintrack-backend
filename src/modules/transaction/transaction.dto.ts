@@ -5,7 +5,12 @@ export const CorrectTransactionSchema = z.object({
   merchant: z.string().min(1).optional(),
   category: z.string().min(1).optional(),
   transaction_type: z.nativeEnum(TransactionTypeEnum).optional(),
-  amount: z.number().optional(),
+  // The amount's size; the sign comes from transaction_type (or the row's current
+  // type), so a negative value is treated the same as its positive counterpart.
+  amount: z
+    .number()
+    .refine((n) => n !== 0, { message: 'amount must not be zero' })
+    .optional(),
 });
 export type CorrectTransactionDTO = z.infer<typeof CorrectTransactionSchema>;
 
