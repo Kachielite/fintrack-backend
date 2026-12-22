@@ -14,4 +14,5 @@ export const ROUTER_TOKENS = {
   NOTIFICATION: Symbol.for('NotificationRouter'),
   CATEGORY: Symbol.for('CategoryRouter'),
   IRIS: Symbol.for('IrisRouter'),
+  TRACKED_SENDER: Symbol.for('TrackedSenderRouter'),
 };

@@ -10,7 +10,7 @@ import { TransactionStatusEnum, CategoryEnum } from '../src/modules/transaction/
 const BANK = { id: 7, name: 'Harbor Bank', shortCode: 'harbor' };
 const RECEIVED_AT = new Date('2026-03-10T09:30:00Z');
 
-function makeService(opts: { knownSender?: boolean; aiCategory?: string | null } = {}) {
+function makeService(opts: { knownSender?: boolean; aiCategory?: string | null; tracked?: { sender: string; bankId: number | null }[] } = {}) {
   const service = Object.create(IngestionService.prototype) as IngestionService;
   const processed: { outcome: string; transactionId?: number }[] = [];
   const created: Record<string, unknown>[] = [];
@@ -26,6 +26,10 @@ function makeService(opts: { knownSender?: boolean; aiCategory?: string | null }
     bankRepository: {
       findBySenderEmail: async () => (opts.knownSender === false ? null : { bank: BANK, source: 'exact_sender_email' }),
       findAll: async () => [],
+      findById: async (id: number) => (id === BANK.id ? BANK : null),
+    },
+    trackedSenderRepository: {
+      findEnabledByUser: async () => (opts.tracked ?? []).map((t, i) => ({ id: i + 1, userId: 5, enabled: true, source: 'manual', ...t })),
     },
     categoryRepository: { findActiveWithRegex: async () => [{ id: 1, slug: 'groceries', regex: 'shoprite' }] },
     parserRuleService: {
@@ -144,5 +148,27 @@ describe('processMessage with the rule-based parser', () => {
 
     assert.equal(created.length, 0);
     assert.deepEqual(processed.map((p) => p.outcome), ['unknown_sender']);
+  });
+
+  test('a tracked sender for an unlisted bank is saved without a bank', async () => {
+    const { service, processed, created } = makeService({
+      knownSender: false,
+      tracked: [{ sender: '@tinybank.example.co.ke', bankId: null }],
+    });
+    await service.processMessage(1, 'm7', { html: DEBIT_HTML }, 'Debit Alert', 'alerts@mail.tinybank.example.co.ke', RECEIVED_AT);
+
+    assert.equal(created.length, 1);
+    assert.equal(created[0].bankId, undefined);
+    assert.deepEqual(processed.map((p) => p.outcome), ['parsed']);
+  });
+
+  test('a tracked sender linked to a bank uses that bank', async () => {
+    const { service, created } = makeService({
+      knownSender: false,
+      tracked: [{ sender: 'alerts@renamed.example.ng', bankId: BANK.id }],
+    });
+    await service.processMessage(1, 'm8', { html: DEBIT_HTML }, 'Debit Alert', 'alerts@renamed.example.ng', RECEIVED_AT);
+
+    assert.equal(created[0].bankId, BANK.id);
   });
 });
