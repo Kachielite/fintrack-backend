@@ -16,6 +16,13 @@ export interface IEmailConnectionRepository {
   findByUserAndEmail(userId: number, gmailAddress: string): Promise<IEmailConnection | null>;
   findAllByUser(userId: number): Promise<IEmailConnection[]>;
   findAllActive(): Promise<IEmailConnection[]>;
+  /** Connections made before read-only access: they still have Vela's Gmail label. */
+  findLegacyLabelled(): Promise<IEmailConnection[]>;
+  /**
+   * Atomically clears the legacy label marker. Returns true only for the one
+   * caller that cleared it, so a cleanup never runs twice for a connection.
+   */
+  claimLegacy(id: number, labelId: string): Promise<boolean>;
   update(id: number, data: IUpdateEmailConnection): Promise<IEmailConnection>;
   updateLabel(id: number, userId: number, data: IUpdateLabel): Promise<IEmailConnection>;
   updateTokens(
@@ -200,6 +207,22 @@ class EmailConnectionRepositoryImpl implements IEmailConnectionRepository {
     await this.db.client
       .delete(EmailConnectionSchema)
       .where(and(eq(EmailConnectionSchema.id, id), eq(EmailConnectionSchema.userId, userId)));
+  }
+
+  async findLegacyLabelled(): Promise<IEmailConnection[]> {
+    return (await this.db.client
+      .select()
+      .from(EmailConnectionSchema)
+      .where(isNotNull(EmailConnectionSchema.gmailLabelId))) as IEmailConnection[];
+  }
+
+  async claimLegacy(id: number, labelId: string): Promise<boolean> {
+    const rows = await this.db.client
+      .update(EmailConnectionSchema)
+      .set({ gmailLabelId: null, gmailLabelName: null, updatedAt: new Date() })
+      .where(and(eq(EmailConnectionSchema.id, id), eq(EmailConnectionSchema.gmailLabelId, labelId)))
+      .returning({ id: EmailConnectionSchema.id });
+    return rows.length > 0;
   }
 }
 

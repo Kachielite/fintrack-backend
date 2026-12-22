@@ -4,6 +4,17 @@ import EmailConnectionController from './email-connection.controller';
 import EmailConnectionService from './email-connection.service';
 import EmailConnectionRepositoryImpl from './email-connection.repository';
 import { ROUTER_TOKENS } from '@/common/constants/router.tokens';
+import cron from 'node-cron';
+import logger from '@/common/lib/logger';
+
+async function runLegacyMigration(): Promise<void> {
+  try {
+    const migrated = await container.resolve(EmailConnectionService).migrateLegacyConnections();
+    if (migrated > 0) logger.info(`[EmailConnection] Moved ${migrated} connection(s) to read-only access`);
+  } catch (err) {
+    logger.error(`[EmailConnection] Read-only migration run failed - ${err}`);
+  }
+}
 
 export async function registerEmailConnectionDependencies(): Promise<void> {
   container.register<express.Router>(ROUTER_TOKENS.EMAIL_CONNECTION, {
@@ -14,4 +25,8 @@ export async function registerEmailConnectionDependencies(): Promise<void> {
   container.registerSingleton<EmailConnectionService>(EmailConnectionService);
   container.registerSingleton<EmailConnectionController>(EmailConnectionController);
 
+  // One-time move of full-access connections to read-only. Runs shortly after
+  // boot, then hourly as a safety net; once none are left it finds nothing.
+  setTimeout(() => void runLegacyMigration(), 60 * 1000).unref();
+  cron.schedule('20 * * * *', () => void runLegacyMigration());
 }

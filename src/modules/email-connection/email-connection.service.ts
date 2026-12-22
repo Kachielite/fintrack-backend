@@ -1,5 +1,5 @@
 import { inject, injectable } from 'tsyringe';
-import { google, gmail_v1 } from 'googleapis';
+import { google } from 'googleapis';
 import { CONSTANTS } from '@/common/configuration/constants';
 import { tokenEncryptionService } from '@/common/utils/token-encryption';
 import {
@@ -15,7 +15,7 @@ import { IBudgetRepository } from '@/modules/budget/budget.repository';
 import { IInsightRepository } from '@/modules/insight/insight.repository';
 import AccountService, { IAccountService } from '@/modules/account/account.service';
 import { IUserRepository } from '@/modules/user/user.repository';
-import { getMaxEmailConnectionsForPlan, FREE_TIER_RETENTION_MONTHS } from '@/modules/user/user.constants';
+import { getMaxEmailConnectionsForPlan } from '@/modules/user/user.constants';
 import {
   GmailCallbackDTO,
   EmailConnectionResponseDTO,
@@ -25,30 +25,15 @@ import { ConnectionStatusEnum } from './email-connection.enum';
 import { IGeneralResponse } from '@/common/types/interface';
 import { createOAuthState } from './oauth-state';
 import { revokeGoogleGrant } from './google-revoke';
+import { HttpError } from '@/common/exception/http-error';
+import NotificationService, { INotificationService } from '@/modules/notification/notification.service';
+import { ITrackedSenderRepository } from '@/modules/tracked-sender/tracked-sender.repository';
+import { normalizeSender } from '@/modules/tracked-sender/tracked-sender.matching';
 
-const GMAIL_SCOPES = [
-  'https://www.googleapis.com/auth/gmail.modify',
-  'https://www.googleapis.com/auth/gmail.settings.basic',
-];
-
-const UNIVERSAL_FILTER_QUERY =
-  'subject:(debit OR credit OR debited OR credited OR "transaction alert" OR ' +
-  '"account alert" OR "payment alert" OR "transfer alert" OR ' +
-  '"transaction notification" OR "you have sent" OR "you have received" OR ' +
-  '"payment received" OR "payment sent" OR "funds received" OR ' +
-  '"funds transferred" OR withdrawal) ' +
-  '-has:attachment -subject:(statement OR OTP OR "one-time" OR password OR promo OR newsletter OR offer)';
-
-const GMAIL_LABEL_NAME = 'Bank Transactions';
-const BACKFILL_MAX_MESSAGES = 500;
-
-// Every user starts on the free tier — bound the very first sync to the
-// free-tier visibility window (see user.constants.ts) so day-one ingestion
-// doesn't do wasted work (AI extraction, account creation, dedupe) on
-// history that sits invisible behind that same window. Appended only to
-// the one-time backfill searches below, never to the persistent Gmail
-// filter criteria, which must keep matching future emails indefinitely.
-const BACKFILL_QUERY_SUFFIX = ` newer_than:${FREE_TIER_RETENTION_MONTHS}m`;
+// Read-only: Vela can read messages but can't change, send or delete anything,
+// or touch the user's labels and filters.
+export const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+const GMAIL_SCOPES = [GMAIL_READONLY_SCOPE];
 
 export class GmailAuthRevokedError extends Error {
   constructor(public readonly connectionId: number) {
@@ -67,7 +52,8 @@ export interface IEmailConnectionService {
   deleteConnectionData(id: number, userId: number): Promise<IGeneralResponse<null>>;
   deleteConnection(id: number, userId: number): Promise<IGeneralResponse<null>>;
   getOAuth2Client(connection: IEmailConnection): Promise<any>;
-  addSenderFilterAndResync(userId: number, senderEmail: string): Promise<void>;
+  trackSenderAndResync(userId: number, senderEmail: string, bankId?: number | null): Promise<void>;
+  migrateLegacyConnections(): Promise<number>;
 }
 
 @injectable()
@@ -85,6 +71,10 @@ class EmailConnectionService implements IEmailConnectionService {
     private accountService: IAccountService,
     @inject('IUserRepository')
     private userRepository: IUserRepository,
+    @inject(NotificationService)
+    private notificationService: INotificationService,
+    @inject('ITrackedSenderRepository')
+    private trackedSenderRepository: ITrackedSenderRepository,
   ) {}
 
   getAuthUrl(userId: number): string {
@@ -108,6 +98,19 @@ class EmailConnectionService implements IEmailConnectionService {
 
       if (!tokens.access_token || !tokens.refresh_token) {
         throw new InternalServerException('Failed to retrieve OAuth tokens');
+      }
+
+      // Google lets users untick individual permissions on the consent screen.
+      // Without read access there is nothing to sync, so drop the grant and say so.
+      const granted = (tokens.scope ?? '').split(/\s+/);
+      if (!granted.includes(GMAIL_READONLY_SCOPE)) {
+        await revokeGoogleGrant(0, tokenEncryptionService.encrypt(tokens.refresh_token));
+        throw new HttpError(
+          400,
+          'Bad Request',
+          'Vela needs permission to read your bank emails. Please allow it on the Google screen.',
+          'GMAIL_READONLY_NOT_GRANTED',
+        );
       }
 
       oauth2Client.setCredentials(tokens);
@@ -143,8 +146,12 @@ class EmailConnectionService implements IEmailConnectionService {
         }
       }
 
-      const labelId = await this.findOrCreateLabel(gmail, GMAIL_LABEL_NAME);
-      await this.createGmailFilter(gmail, labelId);
+      // Reconnecting a connection made with the old full-access grant: remove
+      // the label and filter Vela created while the old tokens still allow it.
+      if (existing?.gmailLabelId && (await this.connectionRepository.claimLegacy(existing.id, existing.gmailLabelId))) {
+        await this.cleanUpLegacyGmailSetup(existing, existing.gmailLabelId);
+        await revokeGoogleGrant(existing.id, existing.encryptedRefreshToken, existing.encryptedAccessToken);
+      }
 
       const encryptedAccessToken = tokenEncryptionService.encrypt(tokens.access_token);
       const encryptedRefreshToken = tokenEncryptionService.encrypt(tokens.refresh_token);
@@ -160,8 +167,8 @@ class EmailConnectionService implements IEmailConnectionService {
           encryptedAccessToken,
           encryptedRefreshToken,
           tokenExpiresAt,
-          gmailLabelId: labelId,
-          gmailLabelName: GMAIL_LABEL_NAME,
+          gmailLabelId: null,
+          gmailLabelName: null,
           status: ConnectionStatusEnum.ACTIVE,
         });
       } else {
@@ -171,15 +178,15 @@ class EmailConnectionService implements IEmailConnectionService {
           encryptedAccessToken,
           encryptedRefreshToken,
           tokenExpiresAt,
-          gmailLabelId: labelId,
-          gmailLabelName: GMAIL_LABEL_NAME,
+          gmailLabelId: null,
+          gmailLabelName: null,
           status: ConnectionStatusEnum.ACTIVE,
         });
       }
 
       return { ...this.mapToDTO(connection), already_connected: alreadyConnected };
     } catch (error) {
-      if (error instanceof PlanLimitException) throw error;
+      if (error instanceof PlanLimitException || error instanceof HttpError) throw error;
       logger.error(`Gmail callback error for userId ${userId} - ${error}`);
       throw new InternalServerException('Failed to connect Gmail account');
     }
@@ -281,62 +288,81 @@ class EmailConnectionService implements IEmailConnectionService {
     }
   }
 
-  async addSenderFilterAndResync(userId: number, senderEmail: string): Promise<void> {
+  /**
+   * Starts tracking a sender for this user (used by the older report-sender
+   * endpoint) and syncs its history. Nothing in the user's Gmail is changed.
+   */
+  async trackSenderAndResync(userId: number, senderEmail: string, bankId: number | null = null): Promise<void> {
+    const sender = normalizeSender(senderEmail);
+    if (!sender) return;
+    await this.trackedSenderRepository.upsert({ userId, bankId, sender, source: 'manual' });
     const connections = await this.connectionRepository.findAllByUser(userId);
-    const active = connections.filter((c) => c.status === ConnectionStatusEnum.ACTIVE);
-    if (active.length === 0) return;
+    const { container } = require('tsyringe');
+    const IngestionService = require('@/modules/ingestion/ingestion.service').default;
+    const ingestionService = container.resolve(IngestionService);
+    for (const c of connections.filter((c) => c.status === ConnectionStatusEnum.ACTIVE)) {
+      await ingestionService.enqueuePoll(c.id, 'manual', { delayMs: 5000, dedupeId: `senders-changed-${c.id}` });
+    }
+  }
 
-    await Promise.all(
-      active.map(async (connection) => {
-        try {
-          const oauth2Client = await this.getOAuth2Client(connection);
-          const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
-
-          const labelId = connection.gmailLabelId;
-          if (!labelId) return;
-
-          // Create a from: filter so future emails are auto-labelled
-          await gmail.users.settings.filters.create({
-            userId: 'me',
-            requestBody: {
-              criteria: { from: senderEmail },
-              action: { addLabelIds: [labelId], removeLabelIds: [] },
-            },
+  /**
+   * One-time move of connections made with the old full-access grant
+   * (gmail.modify + gmail.settings.basic) to read-only access. For each one:
+   * delete the "Bank Transactions" filter and label Vela created (emails are
+   * not touched), revoke the old grant, mark the connection revoked and ask the
+   * user to reconnect. Safe to run repeatedly and from several instances: each
+   * connection is claimed atomically first. Returns how many were migrated.
+   */
+  async migrateLegacyConnections(): Promise<number> {
+    let migrated = 0;
+    for (const connection of await this.connectionRepository.findLegacyLabelled()) {
+      const labelId = connection.gmailLabelId;
+      if (!labelId || !(await this.connectionRepository.claimLegacy(connection.id, labelId))) continue;
+      try {
+        const wasActive = connection.status === ConnectionStatusEnum.ACTIVE;
+        if (wasActive) await this.cleanUpLegacyGmailSetup(connection, labelId);
+        await revokeGoogleGrant(connection.id, connection.encryptedRefreshToken, connection.encryptedAccessToken);
+        await this.connectionRepository.updateStatus(connection.id, ConnectionStatusEnum.REVOKED);
+        if (wasActive) {
+          await this.notificationService.create({
+            userId: connection.userId,
+            type: 'sync_failed',
+            title: 'Reconnect Gmail',
+            body: 'Vela now only needs read-only access to your bank emails. Reconnect Gmail to keep syncing. We removed the "Bank Transactions" label and filter we had created; your emails are untouched.',
+            data: { connectionId: connection.id, reason: 'readonly_migration' },
           });
-
-          // Backfill existing emails from this sender
-          const senderQuery = `from:${senderEmail}${BACKFILL_QUERY_SUFFIX}`;
-          const searchRes = await gmail.users.messages.list({
-            userId: 'me',
-            q: senderQuery,
-            maxResults: BACKFILL_MAX_MESSAGES,
-          });
-          const messages = searchRes.data.messages;
-          if (messages && messages.length > 0) {
-            const ids = messages.filter((m) => m.id).map((m) => m.id!);
-            await gmail.users.messages.batchModify({
-              userId: 'me',
-              requestBody: { ids, addLabelIds: [labelId] },
-            });
-            logger.info(`[EmailConnection] Backfilled ${ids.length} messages from ${senderEmail} for connection ${connection.id}`);
-          }
-
-          // Trigger ingestion poll
-          setImmediate(async () => {
-            try {
-              const { container } = require('tsyringe');
-              const IngestionService = require('@/modules/ingestion/ingestion.service').default;
-              const ingestionService = container.resolve(IngestionService);
-              await ingestionService.enqueuePoll(connection.id, 'manual');
-            } catch (err) {
-              logger.error(`[EmailConnection] Ingestion poll failed for connection ${connection.id}: ${err}`);
-            }
-          });
-        } catch (err) {
-          logger.error(`[EmailConnection] addSenderFilterAndResync failed for connection ${connection.id}: ${err}`);
         }
-      }),
-    );
+        migrated++;
+        logger.info(`[EmailConnection] Migrated legacy connection ${connection.id} to read-only (reconnect required)`);
+      } catch (err) {
+        logger.error(`[EmailConnection] Legacy migration failed for connection ${connection.id} - ${err}`);
+      }
+    }
+    return migrated;
+  }
+
+  /**
+   * Deletes the Gmail filter(s) that file mail into Vela's label, then the label
+   * itself. Deleting a label never deletes emails. Best effort: needs the old
+   * full-access grant, and does nothing useful once that is gone.
+   */
+  private async cleanUpLegacyGmailSetup(connection: IEmailConnection, labelId: string): Promise<void> {
+    try {
+      const oauth2Client = await this.getOAuth2Client(connection);
+      const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+      const filters = (await gmail.users.settings.filters.list({ userId: 'me' })).data.filter ?? [];
+      for (const f of filters) {
+        if (f.id && f.action?.addLabelIds?.includes(labelId)) {
+          await gmail.users.settings.filters.delete({ userId: 'me', id: f.id });
+        }
+      }
+      await gmail.users.labels.delete({ userId: 'me', id: labelId }).catch((err: { code?: number }) => {
+        if (err?.code !== 404) throw err;
+      });
+      logger.info(`[EmailConnection] Removed legacy Gmail label/filter for connection ${connection.id}`);
+    } catch (err) {
+      logger.warn(`[EmailConnection] Could not remove legacy Gmail label/filter for connection ${connection.id} - ${err}`);
+    }
   }
 
   async getOAuth2Client(connection: IEmailConnection): Promise<any> {
@@ -376,48 +402,6 @@ class EmailConnectionService implements IEmailConnectionService {
     }
 
     return oauth2Client;
-  }
-
-  private async findOrCreateLabel(gmail: gmail_v1.Gmail, labelName: string): Promise<string> {
-    const listRes = await gmail.users.labels.list({ userId: 'me' });
-    const existing = listRes.data.labels?.find(
-      (l) => l.name?.toLowerCase() === labelName.toLowerCase(),
-    );
-    if (existing?.id) return existing.id;
-
-    const createRes = await gmail.users.labels.create({
-      userId: 'me',
-      requestBody: {
-        name: labelName,
-        labelListVisibility: 'labelShow',
-        messageListVisibility: 'show',
-      },
-    });
-
-    if (!createRes.data.id) {
-      throw new Error(`Failed to create Gmail label "${labelName}"`);
-    }
-
-    return createRes.data.id;
-  }
-
-  private async createGmailFilter(gmail: gmail_v1.Gmail, labelId: string): Promise<void> {
-    const filtersRes = await gmail.users.settings.filters.list({ userId: 'me' });
-    const alreadyExists = filtersRes.data.filter?.some(
-      (f) => f.action?.addLabelIds?.includes(labelId),
-    );
-    if (alreadyExists) return;
-
-    await gmail.users.settings.filters.create({
-      userId: 'me',
-      requestBody: {
-        criteria: { query: UNIVERSAL_FILTER_QUERY },
-        action: {
-          addLabelIds: [labelId],
-          removeLabelIds: [],
-        },
-      },
-    });
   }
 
   private createOAuth2Client(redirectUri?: string) {

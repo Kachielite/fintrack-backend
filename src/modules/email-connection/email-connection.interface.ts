@@ -1,5 +1,3 @@
-import { ConnectionStatusEnum } from './email-connection.enum';
-
 export interface IEmailConnection {
   id: number;
   userId: number;
@@ -26,8 +24,8 @@ export interface ICreateEmailConnection {
   encryptedAccessToken: string;
   encryptedRefreshToken: string;
   tokenExpiresAt: Date;
-  gmailLabelId?: string;
-  gmailLabelName?: string;
+  gmailLabelId?: string | null;
+  gmailLabelName?: string | null;
   status?: string;
 }
 
@@ -35,8 +33,8 @@ export interface IUpdateEmailConnection {
   encryptedAccessToken: string;
   encryptedRefreshToken: string;
   tokenExpiresAt: Date;
-  gmailLabelId: string;
-  gmailLabelName: string;
+  gmailLabelId: string | null;
+  gmailLabelName: string | null;
   status: string;
 }
 
