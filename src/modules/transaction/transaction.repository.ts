@@ -81,6 +81,7 @@ class TransactionRepositoryImpl implements ITransactionRepository {
         originalCategory: data.category,
         reference: data.reference,
         balance: data.balance,
+        reviewReasons: data.reviewReasons?.length ? data.reviewReasons : null,
       })
       .returning();
     return row as ITransaction;

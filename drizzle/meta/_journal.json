@@ -162,6 +162,13 @@
       "when": 1788817500000,
       "tag": "0022_blueprint_per_format_slots",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797926400000,
+      "tag": "0023_transaction_review_reasons",
+      "breakpoints": true
     }
   ]
 }

@@ -31,6 +31,9 @@ export const TransactionSchema = pgTable('transactions', {
   reference: text('reference'),
   balance: real('balance'),
   excludeFromTotals: boolean('exclude_from_totals').default(false).notNull(),
+  // Why the email parser wants the user to confirm this transaction (status 'review'),
+  // e.g. ['merchant_missing']. Null for transactions that did not need review.
+  reviewReasons: text('review_reasons').array(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

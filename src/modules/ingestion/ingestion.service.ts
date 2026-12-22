@@ -5,8 +5,8 @@ import syncEventBus from '@/common/lib/sync-event-bus';
 import { IIngestionRepository } from './ingestion.repository';
 import { IEmailConnectionRepository } from '@/modules/email-connection/email-connection.repository';
 import { IBankRepository } from '@/modules/bank/bank.repository';
-import { IParserRuleService, IdentifiedBank } from '@/modules/parser-rule/parser-rule.service';
-import { RateLimitedExtractionError, ParsedTransaction } from '@/modules/parser-rule/parser-rule.interface';
+import { IParserRuleService } from '@/modules/parser-rule/parser-rule.service';
+import { parseEmail } from '@/modules/email-parser';
 import { ITransactionRepository } from '@/modules/transaction/transaction.repository';
 import { IExchangeRateService } from '@/modules/exchange-rate/exchange-rate.service';
 import { IUserRepository } from '@/modules/user/user.repository';
@@ -30,22 +30,7 @@ import { BankIdentificationSource } from '@/modules/bank/bank-matching';
 import * as iconv from 'iconv-lite';
 import { convert } from 'html-to-text';
 
-const TRANSACTION_AMOUNT_PATTERN = /\b\d+(?:,\d{3})*(?:\.\d{1,2})?\b/;
-const CURRENCY_PATTERN = /\b(ngn|usd|kes|gbp|eur|zar|ghs)\b|[₦$£€]/i;
-const TRANSACTION_HINT_KEYWORDS = [
-  'debit', 'credited', 'credit', 'withdraw', 'withdrawal', 'transfer', 'pos', 'purchase',
-  'payment', 'transaction', 'trx', 'alert', 'spent', 'received', 'successful', 'reversal',
-  'balance', 'transaction notification', 'debit alert details', 'value date', 'time of transaction',
-];
-const NON_TRANSACTION_KEYWORDS = [
-  'otp', 'one time password', 'promotional', 'marketing', 'e-statement', 'account statement',
-  'how did you feel', 'how was your experience', 'rate your experience',
-  'customer satisfaction', 'satisfaction survey', 'kindly rate', 'share your feedback',
-  'how do you rate', 'unsubscribe', 'privacy policy',
-];
-
 type TriggerSource = 'cron' | 'manual';
-const TEMPLATE_RETRY_COOLDOWN_MS = 2 * 60 * 1000;
 const CATEGORY_CACHE_TTL_MS = 5 * 60 * 1000;
 // A manual poll (fresh backfill or "sync now" after a while away) can have a large
 // outstanding backlog, unlike the steady-state cron cadence which rarely sees more
@@ -56,20 +41,6 @@ const CATEGORY_CACHE_TTL_MS = 5 * 60 * 1000;
 const INGESTION_BACKFILL_CHUNK_SIZE = 15;
 const INGESTION_BACKFILL_CHUNK_DELAY_MS = 60 * 1000;
 const INGESTION_MESSAGE_PACING_MS = 400;
-// Bank alert emails are near-real-time, so a resolved transaction date should
-// land close to when the email was actually received. A candidate outside this
-// window (a regex/AI grab on a footer date, a copyright year, an unrelated
-// promo date, ...) is almost always wrong, not a legitimately old transaction.
-// See fintrack-backend#162.
-const INGESTION_DATE_SANITY_TOLERANCE_DAYS = 3;
-// recordFailure only fires today on an unparseable amount or a low-quality
-// merchant - a template that extracts a wrong-but-well-formed amount, date, or
-// merchant is never caught. For a sample of production-template matches, also
-// run AI extraction in the background and compare fields; a divergence records
-// a failure the same way, feeding the existing confidence/demotion machinery.
-// Kept low and off the critical path since every sampled match costs an AI
-// call. See fintrack-backend#163.
-const SHADOW_VERIFY_SAMPLE_RATE = 0.08;
 // Bounds one sweep run so a huge retryable backlog doesn't turn a single cron
 // tick into an unbounded run - the rest just waits for the next tick. Paced
 // like a manual poll's message loop, not drained in a dense burst. See
@@ -102,14 +73,16 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-interface TransactionSignal {
-  isTransaction: boolean;
-  reason: string;
+/** The two bodies a bank alert may carry. The parser prefers HTML structure. */
+export interface EmailContent {
+  html?: string;
+  text?: string;
 }
+
 
 interface CategoryResolution {
   category: string;
-  source: 'learned' | 'regex_rule' | 'extracted' | 'ai_fallback' | 'default_uncategorized';
+  source: 'learned' | 'parser' | 'regex_rule' | 'ai_fallback' | 'default_uncategorized';
   matchedRule?: string;
   verified: boolean;
 }
@@ -199,7 +172,7 @@ export interface IIngestionService {
   processMessage(
     connectionId: number,
     messageId: string,
-    emailBody: string,
+    content: EmailContent,
     emailSubject: string,
     fromAddress: string,
     receivedAt?: Date,
@@ -208,11 +181,6 @@ export interface IIngestionService {
 
 @injectable()
 class IngestionService implements IIngestionService {
-  // Keyed by `${bankId}:${formatSignature}`, not bare bankId, so one format's
-  // in-flight generation or rate-limit cooldown doesn't block a different
-  // format from the same bank (fintrack-backend#160).
-  private templateGenerationInFlight = new Set<string>();
-  private templateGenerationCooldownUntil = new Map<string, number>();
   private categoryCache: { categories: ICategory[]; expiresAt: number } | null = null;
 
   constructor(
@@ -646,7 +614,7 @@ class IngestionService implements IIngestionService {
   async processMessage(
     connectionId: number,
     messageId: string,
-    emailBody: string,
+    content: EmailContent,
     emailSubject: string,
     fromAddress: string,
     receivedAt: Date = new Date(),
@@ -662,94 +630,27 @@ class IngestionService implements IIngestionService {
       );
       if (alreadyProcessed) return null;
 
+      const user = await this.userRepository.findById(userId);
+      if (!user) return null;
+
       const senderEmail = this.extractEmail(fromAddress);
-      const transactionSignal = this.getTransactionSignal(emailBody, emailSubject);
-      const bankMatch = await this.bankRepository.findBySenderEmail(senderEmail);
-      let bank = bankMatch?.bank ?? null;
-      const domainHintBank = bank ? null : await this.findBankByDomainHint(senderEmail);
-      let bankMatchSource: BankIdentificationSource | undefined = bankMatch?.source;
 
-      if (bankMatch) {
+      // Read the email with the rule-based parser: in memory, no AI, nothing
+      // about the email itself is stored. The user's own name helps it spot
+      // transfers between their own accounts.
+      const parsed = parseEmail({
+        id: messageId,
+        from: senderEmail,
+        subject: emailSubject,
+        receivedAt,
+        html: content.html || undefined,
+        text: content.text || undefined,
+        holderName: [user.firstName, user.lastName].filter(Boolean).join(' ') || undefined,
+      });
+
+      if (parsed.status === 'not_transaction') {
         logger.info(
-          `[Bank] ${bankMatch.source}: matched "${bank!.name}" from ${senderEmail}, messageId=${messageId}`,
-        );
-      }
-
-      if (!bank && domainHintBank) {
-        bank = domainHintBank;
-        bankMatchSource = 'domain_name_hint';
-        logger.info(
-          `[Bank] domain_name_hint: matched "${bank.name}" from ${senderEmail}, messageId=${messageId}`,
-        );
-      }
-
-      if (!bank) {
-        if (!transactionSignal.isTransaction) {
-          logger.info(
-            `[Bank] Non-transactional email from unknown sender ${senderEmail}, messageId=${messageId}, reason=${transactionSignal.reason}`,
-          );
-          await this.ingestionRepository.markProcessed({
-            emailConnectionId: connectionId,
-            gmailMessageId: messageId,
-            outcome: 'non_transaction',
-          });
-          return null;
-        }
-
-        logger.info(`[Bank] Unknown sender ${senderEmail} — asking AI to identify bank, messageId=${messageId}`);
-        let identified: IdentifiedBank | null = null;
-        try {
-          identified = await this.parserRuleService.identifyBank(senderEmail, emailSubject, emailBody);
-        } catch (err) {
-          if (this.isRateLimitError(err)) {
-            logger.warn(
-              `[Bank] identifyBank rate-limited for ${senderEmail}; deferring, messageId=${messageId}`,
-            );
-            await this.ingestionRepository.markRetryable(connectionId, messageId);
-            return null;
-          }
-          throw err;
-        }
-
-        if (!identified) {
-          logger.info(`[Bank] AI: not a bank email from ${senderEmail}, messageId=${messageId}`);
-          await this.ingestionRepository.markProcessed({
-            emailConnectionId: connectionId,
-            gmailMessageId: messageId,
-            outcome: 'non_transaction',
-          });
-          return null;
-        }
-
-        if (domainHintBank && domainHintBank.shortCode !== identified.shortCode) {
-          logger.warn(
-            `[Bank] AI/domain mismatch for ${senderEmail}: ai=${identified.shortCode}, domain_hint=${domainHintBank.shortCode}; using domain hint`,
-          );
-          bank = domainHintBank;
-          bankMatchSource = 'domain_name_hint';
-        }
-
-        if (bank) {
-          logger.info(
-            `[Bank] domain_name_hint: selected "${bank.name}" from ${senderEmail}, messageId=${messageId}`,
-          );
-        } else {
-          logger.info(
-            `[Bank] ai_identified: "${identified.name}" from ${senderEmail} — registering, messageId=${messageId}`,
-          );
-          bank = await this.bankRepository.upsertByShortCode({
-            name: identified.name,
-            shortCode: identified.shortCode,
-            country: identified.country,
-            senderEmail,
-          });
-          bankMatchSource = 'ai_identified';
-        }
-      }
-
-      if (!transactionSignal.isTransaction && !bank) {
-        logger.info(
-          `Non-transactional email from ${senderEmail}, messageId=${messageId}, reason=${transactionSignal.reason}`,
+          `[Ingestion] Not a transaction, messageId=${messageId}, reason=${parsed.issues.join(',') || 'non_transactional'}`,
         );
         await this.ingestionRepository.markProcessed({
           emailConnectionId: connectionId,
@@ -759,322 +660,81 @@ class IngestionService implements IIngestionService {
         return null;
       }
 
-      const user = await this.userRepository.findById(userId);
-      if (!user) return null;
+      if (parsed.status === 'fail' || parsed.amount == null || !(parsed.amount > 0)) {
+        // Deterministic: retrying the same email would fail the same way, so this
+        // is not 'failed' (which the retry sweep picks up).
+        logger.warn(
+          `[Ingestion] Transaction-like email could not be parsed, messageId=${messageId}, issues=${parsed.issues.join(',')}`,
+        );
+        await this.ingestionRepository.markProcessed({
+          emailConnectionId: connectionId,
+          gmailMessageId: messageId,
+          outcome: 'unparsed',
+        });
+        return null;
+      }
+
+      const bankMatch = await this.bankRepository.findBySenderEmail(senderEmail);
+      let bank: IBank | null = bankMatch?.bank ?? null;
+      let bankMatchSource: BankIdentificationSource | undefined = bankMatch?.source;
+      if (!bank) {
+        bank = await this.findBankByDomainHint(senderEmail);
+        if (bank) bankMatchSource = 'domain_name_hint';
+      }
+      if (!bank) {
+        // No AI bank identification any more: an unknown sender is recorded and
+        // skipped. Receipts and fee notices from non-banks (Uber, GitHub, ...)
+        // can look transactional, so they must not become transactions silently.
+        // Users add unlisted banks through tracked senders (plan BE-C2).
+        logger.info(`[Ingestion] Transaction from untracked sender skipped, messageId=${messageId}`);
+        await this.ingestionRepository.markProcessed({
+          emailConnectionId: connectionId,
+          gmailMessageId: messageId,
+          outcome: 'unknown_sender',
+        });
+        return null;
+      }
+      logger.info(`[Bank] ${bankMatchSource}: matched "${bank.name}", messageId=${messageId}`);
+
+      const transactionType =
+        parsed.type === 'credit' ? TransactionTypeEnum.CREDIT : TransactionTypeEnum.DEBIT;
+      const signedAmount = this.toSignedAmount(parsed.amount, transactionType);
+      const currency = parsed.currency || user.refCurrency;
+      const merchant =
+        parsed.merchant || (transactionType === TransactionTypeEnum.CREDIT ? 'Incoming payment' : 'Unknown');
+      const transactionDate = this.toTransactionDate(parsed.date, receivedAt);
+      const reference = this.sanitizeReference(parsed.reference);
 
       const dbCategories = await this.getCachedCategories();
-
-      const templateResult = await this.parserRuleService.applyTemplate(
-        bank.id,
-        emailBody,
-        emailSubject,
-      );
-
-      // status === 'production' (enforced by findProductionTemplatesByBank inside
-      // applyTemplate) is already the real, evidence-based check — auditTemplate
-      // only promotes a template after either concrete blueprint-match evidence or
-      // an AI judge's review. confidenceScore is downstream telemetry fed by real
-      // usage below (recordMatch/recordFailure), not a second gate on top of that
-      // — it can never rise off its 0 default if usage is gated behind it first.
-      // See fintrack-backend#154.
-      if (templateResult && Object.keys(templateResult.parsed).length > 0) {
-        const regexResult = templateResult.parsed;
-        const normalizedType = this.normalizeTransactionType(regexResult.transactionType);
-        const parsedAmount = this.parsePositiveAmount(regexResult.amount);
-        if (parsedAmount == null) {
-          logger.warn(
-            `[Ingestion] Template ${templateResult.templateId} produced invalid amount for messageId=${messageId}; falling back to AI extraction`,
-          );
-          setImmediate(() => {
-            this.parserRuleService.recordFailure(templateResult.templateId).catch((err) => {
-              logger.error(`Failed to record regex failure for template ${templateResult.templateId} - ${err}`);
-            });
-          });
-        } else {
-        const signedAmount = this.toSignedAmount(parsedAmount, normalizedType);
-        let transactionDate = this.resolveTransactionDate(
-          regexResult.date,
-          emailBody,
-          emailSubject,
-          receivedAt,
-        );
-        const rawMerchant = (regexResult.merchant as string) || undefined;
-        let merchant = this.resolveMerchant(rawMerchant, emailBody, emailSubject);
-        let extractedCategoryHint: string | undefined = regexResult.category as string | undefined;
-        const needsMerchantRepair = this.isLowQualityMerchant(merchant);
-        // resolveTransactionDate's cascade already rejects implausible candidates
-        // (fintrack-backend#162) and falls back to receivedAt when nothing
-        // plausible was found - landing exactly on receivedAt is the signal the
-        // regex's date rule produced nothing usable, not that the transaction
-        // genuinely happened at the moment the email was processed.
-        const needsDateRepair = transactionDate.getTime() === receivedAt.getTime();
-        if (needsMerchantRepair || needsDateRepair) {
-          const repaired = await this.repairFieldsWithAi(
-            bank.name,
-            emailBody,
-            emailSubject,
-            dbCategories,
-            receivedAt,
-          );
-          if (repaired) {
-            if (needsMerchantRepair && repaired.merchant) {
-              merchant = repaired.merchant;
-              extractedCategoryHint = repaired.category || extractedCategoryHint;
-              logger.info(
-                `[Ingestion] AI merchant repair applied for messageId=${messageId}: "${merchant}"`,
-              );
-            }
-            if (needsDateRepair && repaired.date) {
-              transactionDate = repaired.date;
-              logger.info(
-                `[Ingestion] AI date repair applied for messageId=${messageId}: ${transactionDate.toISOString()}`,
-              );
-            }
-          }
-
-          setImmediate(() => {
-            this.parserRuleService.recordFailure(templateResult.templateId).catch((err) => {
-              logger.error(`Failed to record regex failure for template ${templateResult.templateId} - ${err}`);
-            });
-          });
-          this.scheduleTemplateGeneration(bank.id, emailBody, emailSubject, bankMatchSource);
-        }
-        const currency = this.normalizeCurrency(regexResult.currency as string | undefined) || user.refCurrency;
+      let categoryResolution: CategoryResolution;
+      if (parsed.own_transfer) {
+        categoryResolution = { category: CategoryEnum.SELF_TRANSFER, source: 'parser', verified: false };
+      } else if (merchant === 'Currency conversion') {
+        categoryResolution = { category: CategoryEnum.CURRENCY_CONVERSION, source: 'parser', verified: false };
+      } else {
         const learnedCategory = await this.transactionRepository.findLearnedCategoryForMerchant(
           userId,
           merchant,
         );
-        const categoryResolution = await this.resolveCategory(
+        categoryResolution = await this.resolveCategory(
           merchant,
-          emailSubject,
-          emailBody,
+          this.categoryContextText(content),
           dbCategories,
-          extractedCategoryHint,
           learnedCategory,
+          !!parsed.merchant,
         );
-        const category = categoryResolution.category;
-        const reference = this.sanitizeReference(regexResult.reference as string | undefined);
-
-        const isDuplicate = await this.transactionRepository.existsSimilarTransaction({
-          userId,
-          bankId: bank.id,
-          currency,
-          amountAbs: Math.abs(signedAmount),
-          transactionType: normalizedType,
-          reference,
-          merchant,
-          transactionDate,
-        });
-        if (isDuplicate) {
-          logger.info(`Duplicate transaction skipped for messageId=${messageId}`);
-          await this.ingestionRepository.markProcessed({
-            emailConnectionId: connectionId,
-            gmailMessageId: messageId,
-            outcome: 'parsed',
-          });
-          return null;
-        }
-
-        const refAmount = parsedAmount
-          ? await this.exchangeRateService.convert(
-              Math.abs(parsedAmount),
-              currency,
-              user.refCurrency,
-            )
-          : 0;
-
-        const exchangeRate = await this.exchangeRateService.getRate(
-          currency,
-          user.refCurrency,
-        );
-
-        const account = await this.accountService.resolveOrCreate(
-          userId,
-          bank.id,
-          currency,
-          regexResult.accountNumberMask,
-        );
-
-        const transaction = await this.transactionRepository.create({
-          userId,
-          emailConnectionId: connectionId,
-          bankId: bank.id,
-          accountId: account.id,
-          parserTemplateId: templateResult.templateId,
-          gmailMessageId: messageId,
-          merchant,
-          originalMerchant: rawMerchant || this.extractMerchantHeuristic(emailBody, emailSubject),
-          category,
-          transactionType: normalizedType,
-          amount: signedAmount,
-          currency,
-          refAmount,
-          refCurrency: user.refCurrency,
-          exchangeRateUsed: exchangeRate,
-          transactionDate,
-          status: categoryResolution.verified ? TransactionStatusEnum.VERIFIED : TransactionStatusEnum.UNVERIFIED,
-          reference,
-          balance: regexResult.balance as number | undefined,
-        });
-
-        await this.transferDetectionService.detectForTransaction(transaction);
-
-        setImmediate(() => {
-          this.parserRuleService.recordMatch(templateResult.templateId).catch((err) => {
-            logger.error(`Failed to record regex match for template ${templateResult.templateId} - ${err}`);
-          });
-          this.parserRuleService
-            .captureBlueprint(bank.id, normalizedType, emailSubject, emailBody)
-            .catch((err) => {
-              logger.error(`Failed to capture blueprint for bank ${bank.id} - ${err}`);
-            });
-
-          if (Math.random() < SHADOW_VERIFY_SAMPLE_RATE) {
-            this.shadowVerifyTemplateMatch(
-              templateResult.templateId,
-              bank.name,
-              emailBody,
-              emailSubject,
-              regexResult,
-              receivedAt,
-              dbCategories,
-            ).catch((err) => {
-              logger.error(`[ShadowVerify] Failed for template ${templateResult.templateId} - ${err}`);
-            });
-          }
-        });
-
-        await this.ingestionRepository.markProcessed({
-          emailConnectionId: connectionId,
-          gmailMessageId: messageId,
-          outcome: 'parsed',
-          transactionId: transaction.id,
-        });
-        logger.info(
-          `Category resolved for messageId=${messageId}: category=${category}, source=${categoryResolution.source}${categoryResolution.matchedRule ? `, rule=${categoryResolution.matchedRule}` : ''}`,
-        );
-        return { merchant, category, refAmount, refCurrency: user.refCurrency };
-        }
       }
-
-      // No production regex template yet — extract directly with AI. Gated by a
-      // per-connection daily cap: the September ingestion incident's real damage
-      // was unbounded AI spend, and this is the dominant cost path (an unfamiliar
-      // format falls through to AI on every single message). Exceeding the cap
-      // defers the message instead of burning through an unbounded backlog.
-      // See fintrack-backend#166.
-      const aiCallCount = await this.connectionRepository.incrementAiExtractionCallCount(connectionId);
-      if (aiCallCount > CONSTANTS.INGESTION_DAILY_AI_CALL_CAP) {
-        if (aiCallCount === CONSTANTS.INGESTION_DAILY_AI_CALL_CAP + 1) {
-          logger.warn(
-            `[Ingestion] Connection ${connectionId} exceeded its daily AI extraction cap (${CONSTANTS.INGESTION_DAILY_AI_CALL_CAP}); pausing AI extraction for the rest of today`,
-          );
-          this.notificationService
-            .create({
-              userId,
-              type: 'sync_paused',
-              title: 'Sync paused for today',
-              body: "We've hit today's limit for scanning new bank email formats. We'll pick back up tomorrow — transactions from formats we already know keep working normally.",
-              data: { connectionId },
-            })
-            .catch((err) => logger.error(`Failed to send sync_paused notification for connection ${connectionId} - ${err}`));
-        }
-        await this.ingestionRepository.markRetryable(connectionId, messageId);
-        return null;
-      }
-
-      let extracted: ParsedTransaction | null;
-      let extractionWasRateLimited = false;
-      try {
-        extracted = await this.parserRuleService.extractTransaction(
-          bank.name,
-          emailBody,
-          emailSubject,
-          dbCategories,
-        );
-      } catch (err) {
-        if (err instanceof RateLimitedExtractionError) {
-          extracted = null;
-          extractionWasRateLimited = true;
-        } else {
-          throw err;
-        }
-      }
-
-      const extractedOrFallback = extracted || this.extractStructuredFallback(emailBody, emailSubject);
-
-      if (!extractedOrFallback) {
-        if (extractionWasRateLimited) {
-          logger.warn(`Rate-limited extraction for ${bank.name}, messageId=${messageId} — deferring for retry`);
-          await this.ingestionRepository.markRetryable(connectionId, messageId);
-          return null;
-        }
-        logger.info(`AI extraction returned non-transaction for ${bank.name}, messageId=${messageId}`);
-        try {
-          await this.parserRuleService.captureBlueprint(bank.id, 'unknown', emailSubject, emailBody, true);
-        } catch (err) {
-          logger.error(`Failed to capture failed-extraction blueprint for bank ${bank.id} - ${err}`);
-        }
-        await this.ingestionRepository.markProcessed({
-          emailConnectionId: connectionId,
-          gmailMessageId: messageId,
-          outcome: 'non_transaction',
-        });
-        return null;
-      }
-
-      const extractedCurrency = this.normalizeCurrency(extractedOrFallback.currency as string | undefined) || user.refCurrency;
-      const normalizedType = this.normalizeTransactionType(extractedOrFallback.transactionType);
-      const parsedAmount = this.parsePositiveAmount(extractedOrFallback.amount);
-      if (parsedAmount == null) {
-        logger.info(
-          `[Ingestion] Extracted transaction has invalid amount for ${bank.name}, messageId=${messageId}; marking as non_transaction`,
-        );
-        try {
-          await this.parserRuleService.captureBlueprint(bank.id, normalizedType, emailSubject, emailBody, true);
-        } catch (err) {
-          logger.error(`Failed to capture failed-extraction blueprint for bank ${bank.id} - ${err}`);
-        }
-        await this.ingestionRepository.markProcessed({
-          emailConnectionId: connectionId,
-          gmailMessageId: messageId,
-          outcome: 'non_transaction',
-        });
-        return null;
-      }
-      const signedAmount = this.toSignedAmount(parsedAmount, normalizedType);
-      const rawMerchantAI = (extractedOrFallback.merchant as string) || undefined;
-      const merchant = this.resolveMerchant(rawMerchantAI, emailBody, emailSubject);
-      const extractedDate = this.resolveTransactionDate(
-        extractedOrFallback.date,
-        emailBody,
-        emailSubject,
-        receivedAt,
-      );
-      const learnedCategory = await this.transactionRepository.findLearnedCategoryForMerchant(
-        userId,
-        merchant,
-      );
-      const categoryResolution = await this.resolveCategory(
-        merchant,
-        emailSubject,
-        emailBody,
-        dbCategories,
-        extractedOrFallback.category as string | undefined,
-        learnedCategory,
-      );
       const category = categoryResolution.category;
-      const reference = this.sanitizeReference(extractedOrFallback.reference as string | undefined);
 
       const isDuplicate = await this.transactionRepository.existsSimilarTransaction({
         userId,
         bankId: bank.id,
-        currency: extractedCurrency,
-        amountAbs: Math.abs(signedAmount),
-        transactionType: normalizedType,
+        currency,
+        amountAbs: parsed.amount,
+        transactionType,
         reference,
         merchant,
-        transactionDate: extractedDate,
+        transactionDate,
       });
       if (isDuplicate) {
         logger.info(`Duplicate transaction skipped for messageId=${messageId}`);
@@ -1086,23 +746,17 @@ class IngestionService implements IIngestionService {
         return null;
       }
 
-      const refAmount = parsedAmount
-        ? await this.exchangeRateService.convert(
-            Math.abs(parsedAmount),
-            extractedCurrency,
-            user.refCurrency,
-          )
-        : 0;
-
-      const exchangeRate = await this.exchangeRateService.getRate(extractedCurrency, user.refCurrency);
+      const refAmount = await this.exchangeRateService.convert(parsed.amount, currency, user.refCurrency);
+      const exchangeRate = await this.exchangeRateService.getRate(currency, user.refCurrency);
 
       const account = await this.accountService.resolveOrCreate(
         userId,
         bank.id,
-        extractedCurrency,
-        extractedOrFallback.accountNumberMask,
+        currency,
+        parsed.account_mask,
       );
 
+      const needsReview = parsed.status === 'review';
       const transaction = await this.transactionRepository.create({
         userId,
         emailConnectionId: connectionId,
@@ -1110,18 +764,22 @@ class IngestionService implements IIngestionService {
         accountId: account.id,
         gmailMessageId: messageId,
         merchant,
-        originalMerchant: rawMerchantAI || this.extractMerchantHeuristic(emailBody, emailSubject),
         category,
-        transactionType: normalizedType,
+        transactionType,
         amount: signedAmount,
-        currency: extractedCurrency,
+        currency,
         refAmount,
         refCurrency: user.refCurrency,
         exchangeRateUsed: exchangeRate,
-        transactionDate: extractedDate,
-        status: categoryResolution.verified ? TransactionStatusEnum.VERIFIED : TransactionStatusEnum.UNVERIFIED,
+        transactionDate,
+        status: needsReview
+          ? TransactionStatusEnum.REVIEW
+          : categoryResolution.verified
+            ? TransactionStatusEnum.VERIFIED
+            : TransactionStatusEnum.UNVERIFIED,
         reference,
-        balance: extractedOrFallback.balance as number | undefined,
+        balance: parsed.balance,
+        reviewReasons: needsReview ? parsed.issues : undefined,
       });
 
       await this.transferDetectionService.detectForTransaction(transaction);
@@ -1132,20 +790,9 @@ class IngestionService implements IIngestionService {
         outcome: 'parsed',
         transactionId: transaction.id,
       });
-      try {
-        await this.parserRuleService.captureBlueprint(bank.id, normalizedType, emailSubject, emailBody);
-      } catch (err) {
-        logger.error(`Failed to capture blueprint for bank ${bank.id} - ${err}`);
-      }
-
       logger.info(
-        `Category resolved for messageId=${messageId}: category=${category}, source=${categoryResolution.source}${categoryResolution.matchedRule ? `, rule=${categoryResolution.matchedRule}` : ''}`,
+        `[Ingestion] Saved transaction ${transaction.id} for messageId=${messageId}: status=${parsed.status}${needsReview ? ` (${parsed.issues.join(',')})` : ''}, category=${category}, source=${categoryResolution.source}`,
       );
-
-      // Build regex template in background so future emails use fast regex path.
-      // Sequenced after captureBlueprint (awaited above) so generation always
-      // has this sample available, instead of racing an un-awaited capture.
-      this.scheduleTemplateGeneration(bank.id, emailBody, emailSubject, bankMatchSource);
 
       return { merchant, category, refAmount, refCurrency: user.refCurrency };
     } catch (error) {
@@ -1159,79 +806,30 @@ class IngestionService implements IIngestionService {
     }
   }
 
-  private getTransactionSignal(body: string, subject: string): TransactionSignal {
-    const combined = `${subject} ${body}`.toLowerCase();
-    const hasNonTransactionKeyword = NON_TRANSACTION_KEYWORDS.some((kw) => combined.includes(kw));
-    const hasAmount = TRANSACTION_AMOUNT_PATTERN.test(combined);
-    const hasCurrency = CURRENCY_PATTERN.test(combined);
-    const hasHintKeyword = TRANSACTION_HINT_KEYWORDS.some((kw) => combined.includes(kw));
-
-    // Only suppress when the content looks purely non-transactional.
-    if (hasNonTransactionKeyword && !(hasAmount || hasCurrency || hasHintKeyword)) {
-      return { isTransaction: false, reason: 'non_transaction_keywords_only' };
-    }
-    if (hasHintKeyword && (hasAmount || hasCurrency)) {
-      return { isTransaction: true, reason: 'hint_and_numeric_or_currency_signal' };
-    }
-    if (hasAmount && hasCurrency) {
-      return { isTransaction: true, reason: 'amount_and_currency_signal' };
-    }
-    return { isTransaction: false, reason: 'insufficient_transaction_signals' };
+  /**
+   * The parser returns a calendar date (YYYY-MM-DD). When it is the day the
+   * email arrived, the arrival time is the best time we have; otherwise use
+   * midday UTC so the date doesn't shift a day in nearby time zones.
+   */
+  private toTransactionDate(date: string | undefined, receivedAt: Date): Date {
+    if (!date) return receivedAt;
+    if (receivedAt.toISOString().slice(0, 10) === date) return receivedAt;
+    const parsed = new Date(`${date}T12:00:00Z`);
+    return isNaN(parsed.getTime()) ? receivedAt : parsed;
   }
 
-  private extractStructuredFallback(
-    body: string,
-    subject: string,
-  ): {
-    amount?: number;
-    currency?: string;
-    merchant?: string;
-    category?: string;
-    transactionType?: string;
-    date?: string;
-    balance?: number;
-    reference?: string;
-    accountNumberMask?: string;
-  } | null {
-    const combined = `${subject}\n${body}`;
-
-    const amountMatch = combined.match(/amount\s*[:\n ]\s*(?:([A-Z]{3})|[₦$£€])?\s*([\d,]+(?:\.\d{1,2})?)/i);
-    if (!amountMatch) return null;
-
-    const balanceMatch = combined.match(/(?:current|available)?\s*balance\s*[:\n ]\s*(?:([A-Z]{3})|[₦$£€])?\s*([\d,]+(?:\.\d{1,2})?)/i);
-    const referenceRaw = this.extractFieldValue(combined, [
-      'transaction\\s+reference',
-      'reference\\s+code',
-      'document\\s+number',
-      'reference',
-    ]);
-    const descriptionRaw = this.extractFieldValue(combined, ['description']);
-    const narrationRaw = this.extractFieldValue(combined, ['narration']);
-    const beneficiaryRaw = this.extractFieldValue(combined, ['beneficiary\\s+name']);
-    const dateRaw = this.extractFieldValue(combined, [
-      'transaction\\s+date\\s*&\\s*time',
-      'transaction\\s+date',
-      'value\\s+date',
-      'time\\s+of\\s+transaction',
-      'effective\\s+date',
-      'date\\s+of\\s+transaction',
-    ]);
-
-    const typeMatch = combined.match(/\b(debit|credit)\b/i);
-    const parsedAmount = parseFloat((amountMatch[2] || '').replace(/,/g, ''));
-    if (!isFinite(parsedAmount)) return null;
-
-    return {
-      amount: parsedAmount,
-      currency: amountMatch[1] || balanceMatch?.[1] || undefined,
-      merchant: this.sanitizeMerchant(beneficiaryRaw || narrationRaw || descriptionRaw || ''),
-      transactionType: (typeMatch?.[1] || '').toLowerCase() || TransactionTypeEnum.DEBIT,
-      date: this.normalizeDateString(dateRaw),
-      balance: balanceMatch?.[2]
-        ? parseFloat(balanceMatch[2].replace(/,/g, ''))
-        : undefined,
-      reference: this.sanitizeReference(referenceRaw),
-    };
+  /** Plain text of the email, used only for local regex category rules. Never sent anywhere. */
+  private categoryContextText(content: EmailContent): string {
+    if (content.text) return content.text;
+    if (!content.html) return '';
+    return convert(content.html, {
+      wordwrap: false,
+      selectors: [
+        { selector: 'a', options: { ignoreHref: true } },
+        { selector: 'img', format: 'skip' },
+        { selector: 'table', format: 'dataTable' },
+      ],
+    });
   }
 
   private extractFieldValue(input: string, labels: string[]): string | undefined {
@@ -1267,122 +865,6 @@ class IngestionService implements IIngestionService {
     return match?.[1]?.trim();
   }
 
-  private normalizeDateString(input?: string): string | undefined {
-    if (!input) return undefined;
-    const cleaned = input.replace(/\./g, '').trim();
-    const parsed = new Date(cleaned);
-    if (isNaN(parsed.getTime())) return undefined;
-    return parsed.toISOString();
-  }
-
-  private sanitizeMerchant(value: string | undefined): string {
-    if (!value) return 'Unknown';
-    let text = value.replace(/\s+/g, ' ').trim();
-
-    // Early-exit: recognise Nigerian bank transaction-type descriptors
-    if (/\bsms\s*(alert\s*)?(charge|fee)\b/i.test(text)) return 'SMS Charge';
-    if (/\bdata\s*purchase\b/i.test(text)) return 'Data Purchase';
-    if (/\bairtime\s*(purchase|top[- ]?up|recharge)?\b/i.test(text)) return 'Airtime';
-    if (/\batm\s*(cash\s*)?withdrawal\b/i.test(text)) return 'ATM Withdrawal';
-    if (/\bcard\s*maintenance\s*(fee)?\b/i.test(text)) return 'Card Maintenance';
-    if (/\baccount\s*maintenance\s*(fee)?\b/i.test(text)) return 'Account Maintenance';
-    if (/\bstamp\s*duty\b/i.test(text)) return 'Stamp Duty';
-    if (/\b(vat|value\s*added\s*tax)\s*charge\b/i.test(text)) return 'VAT';
-    if (/\binterest\s+(charge|fee|debit)\b/i.test(text)) return 'Interest Charge';
-    if (/\bloan\s*repayment\b/i.test(text)) return 'Loan Repayment';
-    if (/\belectric(ity)?\s*(bill|purchase|token)\b/i.test(text)) return 'Electricity';
-    if (/\bwifi|broadband|internet\s*subscription\b/i.test(text)) return 'Internet';
-    if (/\bcable\s*(tv|television)\b/i.test(text)) return 'Cable TV';
-
-    // Extract name from transfer narrations
-    const transferMatch = text.match(
-      /\b(?:(?:inter[- ]?bank|intra[- ]?bank|online|mobile)\s+)?(?:transfer|payment)\s+(?:to|from)\s+([A-Za-z][A-Za-z\s'.,-]{2,50}?)(?:\s+via\b|\s*\d|\s*[-|/]|$)/i,
-    );
-    if (transferMatch?.[1]) {
-      const name = transferMatch[1].replace(/[-,:;|]+$/, '').trim();
-      if (name.length >= 3) return this.toTitleCase(name);
-    }
-
-    // Extract merchant from POS narrations
-    const posMatch = text.match(
-      /\bpos\s+(?:purchase|payment|debit)\s+(?:at|from|to|via)\s+([A-Za-z0-9][A-Za-z0-9\s&'.]{2,40}?)(?:\s+\w{2,3}$|\s*[-|/]|$)/i,
-    );
-    if (posMatch?.[1]) return this.toTitleCase(posMatch[1].trim());
-
-    // Strip boilerplate stop-phrases
-    const stopPhrases = [
-      'If you experience any problems',
-      'If you experience any problem',
-      'Kindly contact us',
-      'Please contact us',
-      'For enquiries',
-      'For more information',
-      'Do not reply',
-      'Do not respond',
-      'Transaction Reference',
-      'Account Number',
-      'Transaction Date',
-      'Date of Transaction',
-      'Effective Date',
-      'Your Branch',
-      'How did you feel',
-      'This is an online auto generated',
-      'Please note that this transaction',
-      'If you need assistance',
-      'Do not respond to emails',
-      'Thank you for Banking with us',
-      'Remember: Keep your card and Pin information secure',
-      'support@',
-    ];
-    for (const phrase of stopPhrases) {
-      const idx = text.toLowerCase().indexOf(phrase.toLowerCase());
-      if (idx >= 0) text = text.slice(0, idx).trim();
-    }
-
-    text = text
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '')
-      .replace(/^\d{12,}\s+/i, '')
-      .replace(/\/TRF[\|][A-Z0-9|_-]+/gi, '')
-      .replace(
-        /\s+(?:Moniepoint(?:\s+MFB)?|OPay|PalmPay|Opay|First\s*Bank(?:\s+of\s+Nigeria)?|GTBank|Zenith(?:\s+Bank)?|Access(?:\s+Bank)?|UBA|Stanbic\s+IBTC(?:\s+Bank)?|Ecobank(?:\s+Nigeria)?|Fidelity(?:\s+Bank)?|Sterling(?:\s+Bank)?|Keystone(?:\s+Bank)?|Union(?:\s+Bank)?|Wema(?:\s+Bank)?)\s*\*+\d{2,}/gi,
-        '',
-      )
-      .replace(/\s+\*{3,}\d{2,}/g, '')
-      .replace(/\bHEAD OFFICE BRANCH\b[\s\S]*$/i, '')
-      .replace(/\b(if\s+you\s+need\s+assistance|thank\s+you\s+for\s+banking|remember:)\b[\s\S]*$/i, '')
-      .replace(/[-,:;|]+$/g, '')
-      .trim();
-
-    if (!text) return 'Unknown';
-    const truncated = text.length > 80 ? text.slice(0, 80).trim() : text;
-    // If the remaining text is all-uppercase (common in Nigerian bank emails), convert to title case.
-    return truncated === truncated.toUpperCase() ? this.toTitleCase(truncated) : truncated;
-  }
-
-  private normalizeCurrency(currency: string | undefined): string | undefined {
-    if (!currency) return undefined;
-    const trimmed = currency.trim();
-    const symbolMap: Record<string, string> = {
-      '₦': 'NGN',
-      'N': 'NGN',   // shorthand used by some Nigerian bank email templates
-      '$': 'USD',
-      '£': 'GBP',
-      '€': 'EUR',
-      '₵': 'GHS',
-      'KSH': 'KES',
-      'SH': 'KES',
-      'R': 'ZAR',
-    };
-    if (symbolMap[trimmed]) return symbolMap[trimmed];
-    const upper = trimmed.toUpperCase();
-    // Accept only 3-letter ISO codes
-    return /^[A-Z]{3}$/.test(upper) ? upper : undefined;
-  }
-
-  private toTitleCase(s: string): string {
-    return s.replace(/\w\S*/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
-  }
-
   private sanitizeReference(value: string | undefined): string | undefined {
     if (!value) return undefined;
     let text = value
@@ -1407,242 +889,10 @@ class IngestionService implements IIngestionService {
     return canonicalRef || undefined;
   }
 
-  private resolveMerchant(rawMerchant: string | undefined, body: string, subject: string): string {
-    const direct = this.sanitizeMerchant(rawMerchant);
-    if (direct !== 'Unknown') return direct;
-
-    const heuristic = this.extractMerchantHeuristic(body, subject);
-    return this.sanitizeMerchant(heuristic);
-  }
-
-  private isLowQualityMerchant(merchant: string): boolean {
-    const normalized = merchant.trim().toLowerCase();
-    if (!normalized || normalized === 'unknown') return true;
-    if (normalized.includes('head office branch')) return true;
-    if (normalized === 'head office branch' || normalized === 'branch') return true;
-    // Low-signal machine-ish values are usually parser noise.
-    if (/^[a-f0-9-]{16,}$/i.test(normalized)) return true;
-    return false;
-  }
-
-  /**
-   * Repairs whichever regex-extracted fields turned out bad on an already-
-   * successful template match, keeping the fields that were fine. One AI call
-   * covers every field a message needs repaired - the caller decides which of
-   * these to actually use, so a message needing both a merchant and a date
-   * repair doesn't pay for two separate AI calls. Generalizes what was
-   * previously merchant-only repair. See fintrack-backend#164.
-   */
-  private async repairFieldsWithAi(
-    bankName: string,
-    body: string,
-    subject: string,
-    categories: ICategory[],
-    receivedAt: Date,
-  ): Promise<{ merchant?: string; category?: string; date?: Date } | null> {
-    // The transaction itself isn't at stake here - it already exists from the
-    // regex match - so a rate limit just means "skip the repair," not "retry
-    // the whole message."
-    let extracted: ParsedTransaction | null;
-    try {
-      extracted = await this.parserRuleService.extractTransaction(bankName, body, subject, categories);
-    } catch (err) {
-      if (err instanceof RateLimitedExtractionError) return null;
-      throw err;
-    }
-    if (!extracted) return null;
-
-    const repairedMerchant = this.resolveMerchant(
-      (extracted.merchant as string) || undefined,
-      body,
-      subject,
-    );
-    const repairedDate = this.parseDateCandidate(extracted.date);
-
-    return {
-      merchant: this.isLowQualityMerchant(repairedMerchant) ? undefined : repairedMerchant,
-      category: extracted.category as string | undefined,
-      date: repairedDate && this.isPlausibleTransactionDate(repairedDate, receivedAt) ? repairedDate : undefined,
-    };
-  }
-
-  private extractMerchantHeuristic(body: string, subject: string): string | undefined {
-    const combined = `${subject}\n${body}`;
-    const labeled = this.extractFieldValue(combined, [
-      'beneficiary\\s+name',
-      'recipient\\s+name',
-      'receiver\\s+name',
-      'narration',
-      'description',
-      'merchant',
-      'payment\\s+to',
-      'transfer\\s+to',
-    ]);
-    if (labeled) return labeled;
-
-    const subjectPatterns = [
-      /payment\s+receipt\s+to\s*\(([^)]+)\)/i,
-      /transfer\s+to\s+([A-Za-z0-9 .&'_-]{3,})/i,
-      /payment\s+to\s+([A-Za-z0-9 .&'_-]{3,})/i,
-    ];
-    for (const pattern of subjectPatterns) {
-      const match = subject.match(pattern);
-      if (match?.[1]) return match[1].trim();
-    }
-
-    return undefined;
-  }
-
-  private normalizeTransactionType(value: string | undefined): TransactionTypeEnum {
-    const normalized = (value || '').toLowerCase();
-    return normalized === TransactionTypeEnum.CREDIT
-      ? TransactionTypeEnum.CREDIT
-      : TransactionTypeEnum.DEBIT;
-  }
-
-  private parsePositiveAmount(value: unknown): number | null {
-    if (value == null) return null;
-    if (typeof value === 'number') {
-      if (!isFinite(value)) return null;
-      const abs = Math.abs(value);
-      return abs > 0 ? abs : null;
-    }
-    if (typeof value !== 'string') return null;
-
-    const cleaned = value
-      .replace(/,/g, '')
-      .replace(/[^0-9.\-]/g, '')
-      .trim();
-    if (!cleaned) return null;
-
-    const parsed = Number(cleaned);
-    if (!isFinite(parsed)) return null;
-    const abs = Math.abs(parsed);
-    return abs > 0 ? abs : null;
-  }
-
   private toSignedAmount(amount: number, transactionType: TransactionTypeEnum): number {
     if (!isFinite(amount) || amount === 0) return 0;
     const absAmount = Math.abs(amount);
     return transactionType === TransactionTypeEnum.DEBIT ? -absAmount : absAmount;
-  }
-
-  private isPlausibleTransactionDate(candidate: Date, receivedAt: Date): boolean {
-    const toleranceMs = INGESTION_DATE_SANITY_TOLERANCE_DAYS * 24 * 60 * 60 * 1000;
-    const diff = candidate.getTime() - receivedAt.getTime();
-    return diff <= toleranceMs && diff >= -toleranceMs;
-  }
-
-  private resolveTransactionDate(value: string | undefined, body: string, subject: string, receivedAt: Date): Date {
-    const primary = this.parseDateCandidate(value);
-    if (primary && !this.isMidnight(primary, value) && this.isPlausibleTransactionDate(primary, receivedAt)) {
-      return primary;
-    }
-
-    const combined = `${subject}\n${body}`;
-
-    // 1. Labeled field (most reliable)
-    const labeled = this.extractFieldValue(combined, [
-      'transaction\\s+date\\s*&\\s*time',
-      'time\\s+of\\s+transaction',
-      'effective\\s+date',
-      'date\\s+of\\s+transaction',
-      'transaction\\s+date',
-      'value\\s+date',
-    ]);
-    const labeledDate = this.parseDateCandidate(labeled);
-    if (labeledDate && this.isPlausibleTransactionDate(labeledDate, receivedAt)) return labeledDate;
-
-    // 2. Loose dd/mm/yyyy or dd-mm-yyyy with optional time
-    const looseMatch = combined.match(
-      /\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b/,
-    )?.[0];
-    const looseDate = this.parseDateCandidate(looseMatch);
-    if (looseDate && this.isPlausibleTransactionDate(looseDate, receivedAt)) return looseDate;
-
-    // 3. Compact date like "01Sep2025", "30Apr2026"
-    const MON = 'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec';
-    const compactMatch = combined.match(new RegExp(`\\b(\\d{1,2})(${MON})(\\d{4})\\b`, 'i'));
-    if (compactMatch) {
-      const compactDate = this.parseDateCandidate(`${compactMatch[1]} ${compactMatch[2]} ${compactMatch[3]}`);
-      if (compactDate && this.isPlausibleTransactionDate(compactDate, receivedAt)) return compactDate;
-    }
-
-    // 4. Full ISO date embedded in text: YYYY-MM-DD
-    const isoFullMatch = combined.match(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/)?.[0];
-    const isoFullDate = this.parseDateCandidate(isoFullMatch);
-    if (isoFullDate && this.isPlausibleTransactionDate(isoFullDate, receivedAt)) return isoFullDate;
-
-    // 5. Year-month only: YYYY-MM (e.g. "Credit Interest for 2025-12") → last day of that month
-    const yearMonthMatch = combined.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
-    if (yearMonthMatch) {
-      const year = Number(yearMonthMatch[1]);
-      const month = Number(yearMonthMatch[2]);
-      const yearMonthDate = new Date(year, month, 0); // day 0 of month+1 = last day of month
-      if (this.isPlausibleTransactionDate(yearMonthDate, receivedAt)) return yearMonthDate;
-    }
-
-    // primary is revisited here (even though it may have already failed the
-    // midnight/plausibility check above) as a last resort ahead of receivedAt -
-    // but still has to pass the same plausibility check, since an implausible
-    // date is worse than no date at all.
-    if (primary && this.isPlausibleTransactionDate(primary, receivedAt)) return primary;
-    // No plausible date found anywhere in the extracted text: fall back to the
-    // email's own received timestamp (Gmail internalDate), not the moment we
-    // happen to be processing it. For a backfill, "now" would silently mislabel
-    // old transactions as happening today. See fintrack-backend#158.
-    return receivedAt;
-  }
-
-  private parseDateCandidate(raw: string | undefined): Date | null {
-    if (!raw) return null;
-    const cleaned = raw.replace(/\./g, '').trim();
-    if (!cleaned) return null;
-
-    // Slash/dash-separated dates are ambiguous (dd/mm vs mm/dd), and Nigerian
-    // bank alerts commonly use day-first. Try the explicit day-first parser
-    // before the native Date constructor: native Date() happily parses e.g.
-    // "04/05/2025" as April 5 (US month-first) instead of 4 May, and it never
-    // gets a chance to be corrected below since a successful native parse used
-    // to return immediately. Any day 1-12 was silently getting its day and
-    // month swapped. See fintrack-backend#161.
-    const slash = cleaned.match(
-      /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/,
-    );
-    if (slash) {
-      let day = Number(slash[1]);
-      let month = Number(slash[2]);
-      const yearRaw = Number(slash[3]);
-      const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
-      const hour = Number(slash[4] ?? 0);
-      const minute = Number(slash[5] ?? 0);
-      const second = Number(slash[6] ?? 0);
-
-      // Default to day-first for common NG bank formats.
-      if (day <= 12 && month > 12) {
-        const temp = day;
-        day = month;
-        month = temp;
-      }
-
-      const normalized = new Date(year, month - 1, day, hour, minute, second);
-      if (!isNaN(normalized.getTime())) return normalized;
-    }
-
-    const parsed = new Date(cleaned);
-    return isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  private isMidnight(parsed: Date, raw: string | undefined): boolean {
-    if (!raw) return false;
-    const hasTimeInRaw = /\d{1,2}:\d{2}/.test(raw);
-    if (hasTimeInRaw) return false;
-    return (
-      parsed.getHours() === 0 &&
-      parsed.getMinutes() === 0 &&
-      parsed.getSeconds() === 0 &&
-      parsed.getMilliseconds() === 0
-    );
   }
 
   private async findBankByDomainHint(senderEmail: string): Promise<IBank | null> {
@@ -1681,17 +931,17 @@ class IngestionService implements IIngestionService {
 
   private async resolveCategory(
     merchant: string,
-    _subject: string,
-    body: string,
+    bodyText: string,
     categories: ICategory[],
-    extractedCategory?: string,
-    learnedCategory?: string | null,
+    learnedCategory: string | null | undefined,
+    merchantIsNamed: boolean,
   ): Promise<CategoryResolution> {
     if (learnedCategory) {
       return { category: learnedCategory, source: 'learned', verified: true };
     }
 
-    const matchTarget = this.buildCategoryMatchTarget(merchant, body);
+    // Local regex rules may look at the narration as well as the merchant.
+    const matchTarget = this.buildCategoryMatchTarget(merchant, bodyText);
     const categoriesOrdered = this.orderCategoriesForRegex(categories);
     for (const cat of categoriesOrdered) {
       if (!cat.regex) continue;
@@ -1705,20 +955,16 @@ class IngestionService implements IIngestionService {
       }
     }
 
-    if (extractedCategory) {
-      const maybeSlug = this.normalizeKnownCategorySlug(extractedCategory, categories);
-      if (maybeSlug) {
-        return { category: maybeSlug, source: 'extracted', verified: false };
+    // The AI fallback only ever sees the clean merchant name, never email text.
+    if (merchantIsNamed) {
+      const aiCategory = await this.parserRuleService.inferCategoryFromText(
+        merchant,
+        merchant,
+        categories.map((c) => c.slug),
+      );
+      if (aiCategory) {
+        return { category: aiCategory, source: 'ai_fallback', verified: false };
       }
-    }
-
-    const aiCategory = await this.parserRuleService.inferCategoryFromText(
-      merchant,
-      matchTarget,
-      categories.map((c) => c.slug),
-    );
-    if (aiCategory) {
-      return { category: aiCategory, source: 'ai_fallback', verified: false };
     }
 
     return { category: CategoryEnum.UNCATEGORIZED, source: 'default_uncategorized', verified: false };
@@ -1749,12 +995,6 @@ class IngestionService implements IIngestionService {
     });
   }
 
-  private normalizeKnownCategorySlug(slug: string, categories: ICategory[]): string | null {
-    const normalized = slug.toLowerCase().trim();
-    if (!normalized) return null;
-    return categories.some((c) => c.slug === normalized) ? normalized : null;
-  }
-
   private extractEmail(from: string): string {
     const match = from.match(/<(.+)>/);
     return (match ? match[1] : from).toLowerCase().trim();
@@ -1781,39 +1021,16 @@ class IngestionService implements IIngestionService {
     const subjectHeader = headers.find((h) => h.name?.toLowerCase() === 'subject');
     const from = fromHeader?.value || '';
     const subject = subjectHeader?.value || '';
-    const body = this.extractEmailBody(msgResp.data.payload);
+    const content: EmailContent = {
+      html: this.findMimePart(msgResp.data.payload, 'text/html') || undefined,
+      text: this.findMimePart(msgResp.data.payload, 'text/plain') || undefined,
+    };
     const internalDateMs = Number(msgResp.data.internalDate);
     const receivedAt = Number.isFinite(internalDateMs) && internalDateMs > 0
       ? new Date(internalDateMs)
       : new Date();
 
-    return this.processMessage(connectionId, messageId, body, subject, from, receivedAt);
-  }
-
-  private extractEmailBody(payload: any): string {
-    if (!payload) return '';
-    // Try text/plain first (recursively through nested multipart)
-    const plain = this.findMimePart(payload, 'text/plain');
-    if (plain) return plain;
-    // Fall back to HTML, converted to readable text. html-to-text understands
-    // block/table structure, so adjacent table cells in bank alert templates
-    // stay separated instead of getting glued together (which broke label
-    // matching in extractFieldValue downstream).
-    const html = this.findMimePart(payload, 'text/html');
-    if (html) {
-      return convert(html, {
-        wordwrap: false,
-        selectors: [
-          { selector: 'a', options: { ignoreHref: true } },
-          { selector: 'img', format: 'skip' },
-          // Default table handling collapses to a plain block with no cell
-          // spacing — dataTable pads columns so adjacent cells (e.g. a label
-          // cell next to its value cell) don't get glued together.
-          { selector: 'table', format: 'dataTable' },
-        ],
-      });
-    }
-    return '';
+    return this.processMessage(connectionId, messageId, content, subject, from, receivedAt);
   }
 
   /** Content-Type's charset param for a MIME part, e.g. 'iso-8859-1'. Defaults to utf-8. */
@@ -1844,129 +1061,6 @@ class IngestionService implements IIngestionService {
     return '';
   }
 
-  /**
-   * Runs AI extraction on a sample of production-template matches and compares
-   * fields against the regex result. recordFailure only fires today on an
-   * unparseable amount or a low-quality merchant - a wrong-but-well-formed
-   * field (a bad amount, a wrong date, a plausible-but-incorrect merchant)
-   * currently has no way to be caught. A divergence here records a failure the
-   * same way, feeding the existing confidence-score/demotion machinery instead
-   * of duplicating it. Runs off the critical path - the transaction from the
-   * regex match is already created by the time this fires. See
-   * fintrack-backend#163.
-   */
-  private async shadowVerifyTemplateMatch(
-    templateId: number,
-    bankName: string,
-    emailBody: string,
-    emailSubject: string,
-    regexResult: ParsedTransaction,
-    receivedAt: Date,
-    dbCategories: ICategory[],
-  ): Promise<void> {
-    let aiResult: ParsedTransaction | null;
-    try {
-      aiResult = await this.parserRuleService.extractTransaction(bankName, emailBody, emailSubject, dbCategories);
-    } catch (err) {
-      if (err instanceof RateLimitedExtractionError) return;
-      logger.error(`[ShadowVerify] AI extraction failed for template ${templateId} - ${err}`);
-      return;
-    }
-    // A null AI result (genuinely judged not a transaction, or a parse miss)
-    // isn't a strong enough signal either way - skip rather than penalize.
-    if (!aiResult) return;
-
-    const regexAmount = this.parsePositiveAmount(regexResult.amount);
-    const aiAmount = this.parsePositiveAmount(aiResult.amount);
-    const amountDiverges = regexAmount == null || aiAmount == null || Math.abs(regexAmount - aiAmount) > 0.01;
-
-    const typeDiverges =
-      this.normalizeTransactionType(regexResult.transactionType) !==
-      this.normalizeTransactionType(aiResult.transactionType);
-
-    const regexDate = this.resolveTransactionDate(regexResult.date, emailBody, emailSubject, receivedAt);
-    const aiDate = this.resolveTransactionDate(aiResult.date, emailBody, emailSubject, receivedAt);
-    const dateDiverges = regexDate.toDateString() !== aiDate.toDateString();
-
-    const regexMerchant = this.normalizeMerchantForComparison(regexResult.merchant as string | undefined);
-    const aiMerchant = this.normalizeMerchantForComparison(aiResult.merchant as string | undefined);
-    const merchantDiverges =
-      !!regexMerchant && !!aiMerchant && !regexMerchant.includes(aiMerchant) && !aiMerchant.includes(regexMerchant);
-
-    if (amountDiverges || typeDiverges || dateDiverges || merchantDiverges) {
-      logger.warn(
-        `[ShadowVerify] Divergence for template ${templateId}: amount=${amountDiverges} type=${typeDiverges} date=${dateDiverges} merchant=${merchantDiverges}`,
-      );
-      await this.parserRuleService.recordFailure(templateId);
-    }
-  }
-
-  // Loose equality for merchant names extracted two different ways (regex vs
-  // AI) - strips everything but alphanumerics so "Jumia Nigeria" and "JUMIA"
-  // compare as related without needing real fuzzy matching.
-  private normalizeMerchantForComparison(value: string | undefined): string {
-    return (value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  }
-
-  private scheduleTemplateGeneration(
-    bankId: number,
-    emailBody: string,
-    emailSubject: string,
-    senderConfidence?: BankIdentificationSource,
-  ): void {
-    const formatSignature = this.parserRuleService.computeFormatSignature(emailSubject, emailBody);
-    const guardKey = `${bankId}:${formatSignature}`;
-
-    const now = Date.now();
-    const cooldownUntil = this.templateGenerationCooldownUntil.get(guardKey) || 0;
-    if (this.templateGenerationInFlight.has(guardKey) || cooldownUntil > now) {
-      return;
-    }
-
-    this.templateGenerationInFlight.add(guardKey);
-    setImmediate(() => {
-      this.parserRuleService
-        .hasExistingTemplate(bankId, emailSubject, emailBody)
-        .then((exists) => {
-          if (exists) {
-            // A prior attempt already created a template for this bank AND this
-            // email format (candidate, audited, production, or failed_audit) — a
-            // burst of further same-format emails during a backfill shouldn't
-            // each mint their own near-duplicate template. Manual regeneration
-            // (e.g. the admin "Generate" action) can still create a new one
-            // intentionally; this only guards the automatic per-email trigger.
-            // Scoped per format, not per bank, so a bank's other email shapes
-            // still each get their own generation attempt. See
-            // fintrack-backend#140, fintrack-backend#160.
-            return null;
-          }
-          return this.parserRuleService
-            .generateTemplate(bankId, emailBody, emailSubject)
-            .then((template) => this.parserRuleService.auditTemplate(template.id, senderConfidence));
-        })
-        .then(() => {
-          this.templateGenerationCooldownUntil.delete(guardKey);
-        })
-        .catch((err) => {
-          if (this.isRateLimitError(err)) {
-            this.templateGenerationCooldownUntil.set(guardKey, Date.now() + TEMPLATE_RETRY_COOLDOWN_MS);
-            logger.warn(
-              `Template generation rate-limited for bank ${bankId} (format ${formatSignature}); pausing retries for ${TEMPLATE_RETRY_COOLDOWN_MS / 1000}s`,
-            );
-            return;
-          }
-          logger.error(`Background template generation failed for bank ${bankId} (format ${formatSignature}) - ${err}`);
-        })
-        .finally(() => {
-          this.templateGenerationInFlight.delete(guardKey);
-        });
-    });
-  }
-
-  private isRateLimitError(error: unknown): boolean {
-    const e = error as { status?: number; message?: string };
-    return e?.status === 429 || (e?.message || '').includes('429');
-  }
 }
 
 export default IngestionService;
