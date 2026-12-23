@@ -204,6 +204,13 @@
       "when": 1797944400000,
       "tag": "0028_transaction_note",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797948000000,
+      "tag": "0029_auth_sessions",
+      "breakpoints": true
     }
   ]
 }

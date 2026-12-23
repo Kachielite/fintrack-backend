@@ -11,6 +11,8 @@ export const UserSchema = pgTable('users', {
   incomeRange: text('income_range'),
   payFrequency: text('pay_frequency'),
   onboardingComplete: boolean('onboarding_complete').default(false).notNull(),
+  // Only for people who signed in before auth_sessions existed; new sign-ins never set it.
+  // Those refresh tokens last 30 days, after which this column can be dropped.
   refreshTokenHash: text('refresh_token_hash'),
   passwordHash: text('password_hash'),
   planTier: text('plan_tier').default('free').notNull(),

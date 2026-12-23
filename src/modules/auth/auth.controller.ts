@@ -19,7 +19,6 @@ import {
   LoginDTO,
   RegisterDTO,
 } from './auth.dto';
-import { IAuthenticatedRequest } from '@/common/types/interface';
 
 @injectable()
 @Controller('/auth')
@@ -240,7 +239,11 @@ class AuthController extends BaseController {
    * /auth/logout:
    *   post:
    *     tags: [Auth]
-   *     summary: Logout and invalidate refresh token
+   *     summary: Sign out on this device
+   *     description: >
+   *       Ends only the session the access token belongs to; other devices stay
+   *       signed in. An expired access token is accepted. Without a valid token
+   *       nothing is ended and the response is still 200.
    *     security:
    *       - bearerAuth: []
    *     responses:
@@ -250,15 +253,14 @@ class AuthController extends BaseController {
    *           application/json:
    *             schema:
    *               $ref: '#/components/schemas/SuccessResponse'
-   *       '401':
-   *         $ref: '#/components/responses/Unauthorized'
    *       '500':
    *         $ref: '#/components/responses/InternalServerError'
    */
   @Post('/logout')
   async logout(req: Request) {
-    const userId = (req as unknown as IAuthenticatedRequest).user?.id as number;
-    await this.authService.logout(userId);
+    // /auth is outside the authentication middleware, so req.user is never set here.
+    const [scheme, token] = req.headers.authorization?.split(' ') ?? [];
+    await this.authService.logout(scheme === 'Bearer' ? token : undefined);
     return { success: true, message: 'Logged out successfully', data: null };
   }
 }

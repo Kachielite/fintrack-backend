@@ -18,3 +18,10 @@ export interface IFindAuthProvider {
   provider: AuthProviderEnum;
   providerUserId: string;
 }
+
+export interface ICreateAuthSession {
+  id: string;
+  userId: number;
+  tokenHash: string;
+  expiresAt: Date;
+}
