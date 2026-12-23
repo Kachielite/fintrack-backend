@@ -28,7 +28,8 @@ export interface IAuthService {
   login(data: LoginDTO): Promise<AuthResponseDTO>;
   register(data: RegisterDTO): Promise<AuthResponseDTO>;
   refreshToken(data: RefreshTokenDTO): Promise<Pick<AuthResponseDTO, 'access_token'>>;
-  logout(userId: number): Promise<void>;
+  /** Ends the session the access token belongs to. A missing or invalid token ends nothing. */
+  logout(accessToken?: string): Promise<void>;
 }
 
 @injectable()
@@ -155,17 +156,20 @@ class AuthService implements IAuthService {
       const decoded = jwt.verify(data.refresh_token, CONSTANTS.JWT_SECRET) as {
         id: number;
         type: string;
+        sid?: string;
       };
       if (decoded.type !== 'refresh') throw new UnAuthorizedException('Invalid refresh token');
 
       const user = await this.userRepository.findById(decoded.id);
       if (!user) throw new UnAuthorizedException('User not found');
 
-      const tokenHash = crypto
-        .createHash('sha256')
-        .update(data.refresh_token)
-        .digest('hex');
-      if (user.refreshTokenHash !== tokenHash) {
+      // Tokens without a session id were issued before sessions were stored per
+      // sign-in; their hash is still on the user row.
+      const tokenHash = this.hashToken(data.refresh_token);
+      const live = decoded.sid
+        ? await this.authRepository.hasLiveSession(user.id, tokenHash)
+        : user.refreshTokenHash === tokenHash;
+      if (!live) {
         throw new UnAuthorizedException('Refresh token has been invalidated');
       }
 
@@ -179,7 +183,7 @@ class AuthService implements IAuthService {
         logger.info(`[Auth] Reactivated account for user ${user.id} via refresh token`);
       }
 
-      const accessToken = this.issueAccessToken(user.id, user.email);
+      const accessToken = this.issueAccessToken(user.id, user.email, decoded.sid);
       return { access_token: accessToken };
     } catch (error) {
       if (error instanceof UnAuthorizedException) throw error;
@@ -188,13 +192,44 @@ class AuthService implements IAuthService {
     }
   }
 
-  async logout(userId: number): Promise<void> {
+  async logout(accessToken?: string): Promise<void> {
+    const session = this.sessionToEnd(accessToken);
+    if (!session) {
+      logger.warn('[Auth] Logout without a usable access token, no session ended');
+      return;
+    }
     try {
-      logger.info(`[Auth] Logging out user ${userId}`);
-      await this.userRepository.updateRefreshTokenHash(userId, null);
+      logger.info(`[Auth] Logging out user ${session.userId}`);
+      if (session.sid) {
+        await this.authRepository.deleteSession(session.userId, session.sid);
+      } else {
+        await this.userRepository.clearLegacyRefreshToken(session.userId);
+      }
     } catch (error) {
       logger.error(`Logout error - ${error}`);
       throw new InternalServerException('Logout failed');
+    }
+  }
+
+  /**
+   * An expired token still names its session, so signing out after a long idle works.
+   * Without a session id it must be current: an old one may come from a device whose
+   * session was since replaced by another device's.
+   */
+  private sessionToEnd(accessToken?: string): { userId: number; sid?: string } | null {
+    if (!accessToken) return null;
+    try {
+      const decoded = jwt.verify(accessToken, CONSTANTS.JWT_SECRET, { ignoreExpiration: true }) as {
+        id: number;
+        type: string;
+        sid?: string;
+        exp: number;
+      };
+      if (decoded.type !== 'access') return null;
+      if (!decoded.sid && decoded.exp * 1000 <= Date.now()) return null;
+      return { userId: decoded.id, sid: decoded.sid };
+    } catch {
+      return null;
     }
   }
 
@@ -266,10 +301,16 @@ class AuthService implements IAuthService {
       logger.info(`[Auth] Reactivated account for user ${user.id} (login within 14-day grace period)`);
     }
 
-    const accessToken = this.issueAccessToken(user.id, user.email);
-    const refreshToken = this.issueRefreshToken(user.id);
-    const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    await this.userRepository.updateRefreshTokenHash(user.id, tokenHash);
+    const sid = crypto.randomUUID();
+    const accessToken = this.issueAccessToken(user.id, user.email, sid);
+    const refreshToken = this.issueRefreshToken(user.id, sid);
+    const { exp } = jwt.decode(refreshToken) as { exp: number };
+    await this.authRepository.createSession({
+      id: sid,
+      userId: user.id,
+      tokenHash: this.hashToken(refreshToken),
+      expiresAt: new Date(exp * 1000),
+    });
 
     return {
       access_token: accessToken,
@@ -284,14 +325,19 @@ class AuthService implements IAuthService {
     };
   }
 
-  private issueAccessToken(userId: number, email: string): string {
-    return jwt.sign({ id: userId, email, type: 'access' }, CONSTANTS.JWT_SECRET, {
+  private hashToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  /** `sid` is missing only when refreshing a session from before sessions were stored per sign-in. */
+  private issueAccessToken(userId: number, email: string, sid?: string): string {
+    return jwt.sign({ id: userId, email, type: 'access', ...(sid ? { sid } : {}) }, CONSTANTS.JWT_SECRET, {
       expiresIn: CONSTANTS.JWT_EXPIRES_IN,
     } as any);
   }
 
-  private issueRefreshToken(userId: number): string {
-    return jwt.sign({ id: userId, type: 'refresh' }, CONSTANTS.JWT_SECRET, {
+  private issueRefreshToken(userId: number, sid: string): string {
+    return jwt.sign({ id: userId, type: 'refresh', sid }, CONSTANTS.JWT_SECRET, {
       expiresIn: CONSTANTS.JWT_REFRESH_EXPIRES_IN,
     } as any);
   }

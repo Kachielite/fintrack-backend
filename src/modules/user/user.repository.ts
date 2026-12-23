@@ -1,6 +1,7 @@
 import { inject, injectable } from 'tsyringe';
 import { and, eq, isNotNull, lt } from 'drizzle-orm';
 import Database from '@/common/lib/database';
+import { AuthSessionSchema } from '@/modules/auth/auth.schema';
 import { UserSchema } from './user.schema';
 import { IUser, ICreateUser, IUpdateUser, ICompleteOnboarding } from './user.interface';
 
@@ -11,7 +12,8 @@ export interface IUserRepository {
   findAll(): Promise<IUser[]>;
   updateUser(id: number, data: Partial<IUpdateUser>): Promise<IUser>;
   completeOnboarding(id: number, data: ICompleteOnboarding): Promise<IUser>;
-  updateRefreshTokenHash(id: number, hash: string | null): Promise<void>;
+  clearLegacyRefreshToken(id: number): Promise<void>;
+  /** Marks the account for deletion and signs it out on every device. */
   scheduleDeletion(id: number): Promise<void>;
   reactivate(id: number): Promise<void>;
   findPendingDeletionOlderThan(cutoff: Date): Promise<IUser[]>;
@@ -92,18 +94,23 @@ class UserRepositoryImpl implements IUserRepository {
     return row as IUser;
   }
 
-  async updateRefreshTokenHash(id: number, hash: string | null): Promise<void> {
+  async clearLegacyRefreshToken(id: number): Promise<void> {
     await this.db.client
       .update(UserSchema)
-      .set({ refreshTokenHash: hash, updatedAt: new Date() })
+      .set({ refreshTokenHash: null, updatedAt: new Date() })
       .where(eq(UserSchema.id, id));
   }
 
   async scheduleDeletion(id: number): Promise<void> {
-    await this.db.client
-      .update(UserSchema)
-      .set({ deletedAt: new Date(), updatedAt: new Date() })
-      .where(eq(UserSchema.id, id));
+    // Refreshing a token reactivates the account, so a session left open on another
+    // device would cancel the deletion in the background.
+    await this.db.client.transaction(async (tx) => {
+      await tx
+        .update(UserSchema)
+        .set({ deletedAt: new Date(), refreshTokenHash: null, updatedAt: new Date() })
+        .where(eq(UserSchema.id, id));
+      await tx.delete(AuthSessionSchema).where(eq(AuthSessionSchema.userId, id));
+    });
   }
 
   async reactivate(id: number): Promise<void> {

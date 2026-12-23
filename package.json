@@ -41,7 +41,9 @@
     "test:transaction-delete": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/transaction-delete.test.ts",
     "test:transaction-note": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/transaction-note.test.ts",
     "test:rate-limit-key": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/rate-limit-key.test.ts",
-    "test:budget-zero-limit": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/budget-zero-limit.test.ts"
+    "test:budget-zero-limit": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/budget-zero-limit.test.ts",
+    "test:multi-device-sessions": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/multi-device-sessions.test.ts",
+    "test:multi-device-sessions-db": "ts-node --project tsconfig.test.json -r tsconfig-paths/register test/multi-device-sessions-db.test.ts"
   },
   "keywords": [],
   "author": "",

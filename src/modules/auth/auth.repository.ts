@@ -1,13 +1,16 @@
 import { inject, injectable } from 'tsyringe';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, lte } from 'drizzle-orm';
 import Database from '@/common/lib/database';
-import { AuthProviderSchema } from './auth.schema';
-import { IAuthProvider, ICreateAuthProvider, IFindAuthProvider } from './auth.interface';
+import { AuthProviderSchema, AuthSessionSchema } from './auth.schema';
+import { IAuthProvider, ICreateAuthProvider, ICreateAuthSession, IFindAuthProvider } from './auth.interface';
 import { AuthProviderEnum } from './auth.enum';
 
 export interface IAuthRepository {
   createAuthProvider(data: ICreateAuthProvider): Promise<IAuthProvider>;
   findAuthProvider(data: IFindAuthProvider): Promise<IAuthProvider | null>;
+  createSession(data: ICreateAuthSession): Promise<void>;
+  hasLiveSession(userId: number, tokenHash: string): Promise<boolean>;
+  deleteSession(userId: number, sessionId: string): Promise<void>;
 }
 
 @injectable()
@@ -38,6 +41,35 @@ class AuthRepositoryImpl implements IAuthRepository {
       )
       .limit(1);
     return (rows[0] as IAuthProvider) ?? null;
+  }
+
+  async createSession(data: ICreateAuthSession): Promise<void> {
+    // Clear out this user's expired sessions here, so the table needs no cleanup job.
+    await this.db.client
+      .delete(AuthSessionSchema)
+      .where(and(eq(AuthSessionSchema.userId, data.userId), lte(AuthSessionSchema.expiresAt, new Date())));
+    await this.db.client.insert(AuthSessionSchema).values(data);
+  }
+
+  async hasLiveSession(userId: number, tokenHash: string): Promise<boolean> {
+    const rows = await this.db.client
+      .select({ id: AuthSessionSchema.id })
+      .from(AuthSessionSchema)
+      .where(
+        and(
+          eq(AuthSessionSchema.userId, userId),
+          eq(AuthSessionSchema.tokenHash, tokenHash),
+          gt(AuthSessionSchema.expiresAt, new Date()),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  async deleteSession(userId: number, sessionId: string): Promise<void> {
+    await this.db.client
+      .delete(AuthSessionSchema)
+      .where(and(eq(AuthSessionSchema.userId, userId), eq(AuthSessionSchema.id, sessionId)));
   }
 }
 
